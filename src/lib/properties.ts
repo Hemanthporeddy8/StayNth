@@ -107,9 +107,22 @@ export interface PropertyListing {
   floorPlans?: { name: string; plan: Plan }[];
   published: boolean;
   featured: boolean;
+  featuredUntil?: string | null;
+  featuredPlan?: string | null;
+  promotedCity?: string | null;
   rating: number;
   reviews: number;
   createdAt: string;
+}
+
+export interface BundleStayItem {
+  dayNumber: number;
+  propertyId?: string;
+  propertyName: string;
+  city: string;
+  checkIn: string;
+  checkOut: string;
+  pricePerNight: number;
 }
 
 export interface PropertyRequest {
@@ -125,8 +138,13 @@ export interface PropertyRequest {
   message: string;
   total: number;
   platformFee?: number;
+  paymentMode?: "fee_only" | "full_online";
+  paidOnline?: number;
   payAtHotel?: number;
   paymentUtr?: string;
+  razorpayOrderId?: string;
+  razorpayPaymentId?: string;
+  bundleItems?: BundleStayItem[];
   fastTrackVerified?: boolean;
   idPhotoUrl?: string;
   selfieUrl?: string;
@@ -148,6 +166,69 @@ export interface ReplicaOrder {
   utrNumber: string;
   status: "pending" | "in_progress" | "completed";
   createdAt: string;
+}
+
+export interface PromotionPlan {
+  id: "boost_7d" | "boost_30d" | "expedition_30d";
+  name: string;
+  badge: string;
+  days: number;
+  amountInr: number;
+  tagline: string;
+  perks: string[];
+}
+
+export interface PromotionOrder {
+  id: string;
+  propertyId: string;
+  propertyTitle: string;
+  city: string;
+  planId: PromotionPlan["id"];
+  amount: number;
+  days: number;
+  paymentMethod: "razorpay" | "upi_manual";
+  paymentRef: string;
+  status: "active" | "expired";
+  startsAt: string;
+  expiresAt: string;
+  createdAt: string;
+}
+
+export const PROMOTION_PLANS: PromotionPlan[] = [
+  {
+    id: "boost_7d",
+    name: "7-Day City & Map Boost",
+    badge: "⭐ Promoted · 7 Days",
+    days: 7,
+    amountInr: 499,
+    tagline: "Top 3 search rank in your city + Gold pin on Rydealot Vector Maps",
+    perks: ["Pinned above organic listings", "Gold glowing price marker on Map", "Zero commission on direct stays"],
+  },
+  {
+    id: "boost_30d",
+    name: "30-Day Featured Spotlight",
+    badge: "⭐ Pro Spotlight · 30 Days",
+    days: 30,
+    amountInr: 1499,
+    tagline: "Best value · 4x more 3D walkthrough clicks across full month",
+    perks: ["Top-of-search Featured badge for 30 days", "Priority Gold Map Marker", "Highlighted in Explore & city filters"],
+  },
+  {
+    id: "expedition_30d",
+    name: "Expedition Partner Spot",
+    badge: "🧭 Expedition Partner · 30 Days",
+    days: 30,
+    amountInr: 2499,
+    tagline: "Included in Founder Road-Trip Circuits + Top Search & Map Boost",
+    perks: ["Eligible for Founder Circuit bulk bookings", "Top Search & Gold Map placement", "Dedicated 3D Tour callout"],
+  },
+];
+
+export function isListingPromoted(listing: PropertyListing): boolean {
+  if (!listing.featured) return false;
+  if (!listing.featuredUntil) return true;
+  const ts = Date.parse(listing.featuredUntil);
+  return Number.isNaN(ts) || ts > Date.now();
 }
 
 export const AMENITY_OPTIONS = [
@@ -537,26 +618,93 @@ export function updateReplicaOrder(id: string, patch: Partial<ReplicaOrder>): Re
 
 
 
-// Cloudflare D1 Remote Database Sync
-export async function fetchRemoteListings(): Promise<PropertyListing[] | null> {
+const PROMOTIONS_KEY = "staynth.promotions.v1";
+const LISTINGS_SYNCED_AT_KEY = "staynth.listings.synced-at.v1";
+const REQUESTS_SYNCED_AT_KEY = "staynth.requests.synced-at.v1";
+export const LISTINGS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 min phone cache
+export const REQUESTS_CACHE_TTL_MS = 10 * 60 * 1000; // 10 min phone cache
+
+export function isListingsCacheFresh(): boolean {
   try {
+    const rawListings = localStorage.getItem(LISTINGS_KEY);
+    const syncedAt = Number(localStorage.getItem(LISTINGS_SYNCED_AT_KEY) || 0);
+    if (!rawListings || !syncedAt) return false;
+    return Date.now() - syncedAt < LISTINGS_CACHE_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+export function getListingsCacheAgeLabel(): string {
+  try {
+    const syncedAt = Number(localStorage.getItem(LISTINGS_SYNCED_AT_KEY) || 0);
+    if (!syncedAt) return "just synced";
+    const mins = Math.max(0, Math.floor((Date.now() - syncedAt) / 60000));
+    if (mins < 1) return "cached <1m ago";
+    return `cached ${mins}m ago`;
+  } catch {
+    return "cached";
+  }
+}
+
+export function invalidatePropertiesCache(): void {
+  try {
+    localStorage.removeItem(LISTINGS_SYNCED_AT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function loadPromotions(): PromotionOrder[] {
+  try {
+    const raw = localStorage.getItem(PROMOTIONS_KEY);
+    if (!raw) return [];
+    const data = JSON.parse(raw) as PromotionOrder[];
+    return Array.isArray(data) ? data : [];
+  } catch {
+    return [];
+  }
+}
+
+export function savePromotionLocal(order: PromotionOrder): void {
+  try {
+    const existing = loadPromotions();
+    localStorage.setItem(PROMOTIONS_KEY, JSON.stringify([order, ...existing]));
+  } catch {
+    // ignore
+  }
+}
+
+// Cloudflare D1 Remote Database Sync (with Phone Cache Expiry Timer)
+export async function fetchRemoteListings(force = false): Promise<{ listings: PropertyListing[] | null; fromCache: boolean }> {
+  try {
+    if (!force && isListingsCacheFresh()) {
+      return { listings: null, fromCache: true };
+    }
     const res = await fetch("/api/properties?all=true");
-    if (!res.ok) return null;
+    if (!res.ok) return { listings: null, fromCache: true };
     const remote = (await res.json()) as PropertyListing[];
-    if (!Array.isArray(remote)) return null;
+    if (!Array.isArray(remote)) return { listings: null, fromCache: true };
     const myIds = getMyListingIds();
-    return remote.map((item) => ({
+    const enriched = remote.map((item) => ({
       ...item,
       mine: myIds.has(item.id) || item.mine,
     }));
+    try {
+      localStorage.setItem(LISTINGS_SYNCED_AT_KEY, String(Date.now()));
+    } catch {
+      // ignore
+    }
+    return { listings: enriched, fromCache: false };
   } catch {
-    return null;
+    return { listings: null, fromCache: true };
   }
 }
 
 export async function saveRemoteListing(listing: PropertyListing): Promise<boolean> {
   try {
     addMyListingId(listing.id);
+    invalidatePropertiesCache();
     const token = getStoredToken();
     const res = await fetch("/api/properties", {
       method: "POST",
@@ -575,6 +723,7 @@ export async function saveRemoteListing(listing: PropertyListing): Promise<boole
 
 export async function deleteRemoteListing(id: string): Promise<boolean> {
   try {
+    invalidatePropertiesCache();
     const token = getStoredToken();
     const res = await fetch(`/api/properties/${id}`, {
       method: "DELETE",
@@ -587,8 +736,19 @@ export async function deleteRemoteListing(id: string): Promise<boolean> {
   }
 }
 
-export async function patchRemoteListing(id: string, patch: { published?: boolean; verification?: string }): Promise<boolean> {
+export async function patchRemoteListing(
+  id: string,
+  patch: {
+    published?: boolean;
+    verification?: string;
+    featured?: boolean;
+    featuredUntil?: string | null;
+    featuredPlan?: string | null;
+    promotedCity?: string | null;
+  }
+): Promise<boolean> {
   try {
+    invalidatePropertiesCache();
     const token = getStoredToken();
     const res = await fetch(`/api/properties/${id}`, {
       method: "PATCH",
@@ -605,12 +765,58 @@ export async function patchRemoteListing(id: string, patch: { published?: boolea
   }
 }
 
-export async function fetchRemoteRequests(): Promise<PropertyRequest[] | null> {
+export async function fetchRemotePromotions(): Promise<PromotionOrder[] | null> {
   try {
+    const res = await fetch("/api/promotions");
+    if (!res.ok) return null;
+    const data = (await res.json()) as PromotionOrder[];
+    if (Array.isArray(data)) {
+      localStorage.setItem(PROMOTIONS_KEY, JSON.stringify(data));
+      return data;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveRemotePromotion(order: PromotionOrder): Promise<{ success: boolean; expiresAt?: string }> {
+  try {
+    savePromotionLocal(order);
+    invalidatePropertiesCache();
+    const res = await fetch("/api/promotions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(order),
+    });
+    if (!res.ok) return { success: false };
+    const data = (await res.json()) as { success?: boolean; expiresAt?: string };
+    return { success: Boolean(data.success), expiresAt: data.expiresAt };
+  } catch {
+    return { success: false };
+  }
+}
+
+export async function fetchRemoteRequests(force = false): Promise<PropertyRequest[] | null> {
+  try {
+    if (!force) {
+      const syncedAt = Number(localStorage.getItem(REQUESTS_SYNCED_AT_KEY) || 0);
+      if (syncedAt && Date.now() - syncedAt < REQUESTS_CACHE_TTL_MS && localStorage.getItem(REQUESTS_KEY)) {
+        return null;
+      }
+    }
     const res = await fetch("/api/requests");
     if (!res.ok) return null;
     const remote = (await res.json()) as PropertyRequest[];
-    return Array.isArray(remote) ? remote : null;
+    if (Array.isArray(remote)) {
+      try {
+        localStorage.setItem(REQUESTS_SYNCED_AT_KEY, String(Date.now()));
+      } catch {
+        // ignore
+      }
+      return remote;
+    }
+    return null;
   } catch {
     return null;
   }
@@ -618,6 +824,7 @@ export async function fetchRemoteRequests(): Promise<PropertyRequest[] | null> {
 
 export async function saveRemoteRequest(request: PropertyRequest): Promise<boolean> {
   try {
+    localStorage.removeItem(REQUESTS_SYNCED_AT_KEY);
     const res = await fetch("/api/requests", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -631,6 +838,7 @@ export async function saveRemoteRequest(request: PropertyRequest): Promise<boole
 
 export async function patchRemoteRequest(id: string, status: PropertyRequest["status"]): Promise<boolean> {
   try {
+    localStorage.removeItem(REQUESTS_SYNCED_AT_KEY);
     const res = await fetch(`/api/requests/${id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },

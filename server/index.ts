@@ -3,6 +3,8 @@
 export interface Env {
   DB: D1Database;
   ASSETS: Fetcher;
+  RAZORPAY_KEY_ID?: string;
+  RAZORPAY_KEY_SECRET?: string;
 }
 
 const CORS_HEADERS = {
@@ -23,11 +25,30 @@ function json(data: unknown, status = 200, headers: Record<string, string> = {})
   });
 }
 
-// --- Cryptographic Helpers for PBKDF2 Password Hashing ---
+// --- Cryptographic Helpers for PBKDF2 Password Hashing & Razorpay HMAC ---
 function uint8ArrayToHex(arr: Uint8Array): string {
   return Array.from(arr)
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
+}
+
+async function verifyRazorpaySignature(
+  orderId: string,
+  paymentId: string,
+  signature: string,
+  secret: string
+): Promise<boolean> {
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    "raw",
+    enc.encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sigBuf = await crypto.subtle.sign("HMAC", key, enc.encode(`${orderId}|${paymentId}`));
+  const expected = uint8ArrayToHex(new Uint8Array(sigBuf));
+  return expected === signature.toLowerCase();
 }
 
 function hexToUint8Array(hex: string): Uint8Array {
@@ -158,6 +179,24 @@ async function ensureTables(db: D1Database) {
       )`
     ).run();
 
+    await db.prepare(
+      `CREATE TABLE IF NOT EXISTS promotions (
+        id TEXT PRIMARY KEY,
+        property_id TEXT NOT NULL,
+        property_title TEXT NOT NULL,
+        city TEXT,
+        plan_id TEXT NOT NULL,
+        amount REAL NOT NULL,
+        days INTEGER NOT NULL,
+        payment_method TEXT NOT NULL,
+        payment_ref TEXT,
+        status TEXT DEFAULT 'active',
+        starts_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`
+    ).run();
+
     // Safe SQLite schema migration: add newly introduced columns to existing tables if missing
     const propertyColumns = [
       "ALTER TABLE properties ADD COLUMN owner_id TEXT",
@@ -173,6 +212,9 @@ async function ensureTables(db: D1Database) {
       "ALTER TABLE properties ADD COLUMN featured INTEGER DEFAULT 0",
       "ALTER TABLE properties ADD COLUMN rating REAL DEFAULT 5.0",
       "ALTER TABLE properties ADD COLUMN reviews_count INTEGER DEFAULT 0",
+      "ALTER TABLE properties ADD COLUMN featured_until TEXT",
+      "ALTER TABLE properties ADD COLUMN featured_plan TEXT",
+      "ALTER TABLE properties ADD COLUMN promoted_city TEXT",
     ];
     for (const sql of propertyColumns) {
       try {
@@ -186,6 +228,15 @@ async function ensureTables(db: D1Database) {
       "ALTER TABLE requests ADD COLUMN inventory_id TEXT",
       "ALTER TABLE requests ADD COLUMN status TEXT DEFAULT 'pending'",
       "ALTER TABLE requests ADD COLUMN total REAL DEFAULT 0",
+      "ALTER TABLE requests ADD COLUMN payment_mode TEXT DEFAULT 'fee_only'",
+      "ALTER TABLE requests ADD COLUMN paid_online REAL DEFAULT 0",
+      "ALTER TABLE requests ADD COLUMN pay_at_hotel REAL DEFAULT 0",
+      "ALTER TABLE requests ADD COLUMN payment_utr TEXT",
+      "ALTER TABLE requests ADD COLUMN razorpay_order_id TEXT",
+      "ALTER TABLE requests ADD COLUMN razorpay_payment_id TEXT",
+      "ALTER TABLE requests ADD COLUMN bundle_items_json TEXT DEFAULT '[]'",
+      "ALTER TABLE requests ADD COLUMN platform_fee REAL DEFAULT 49",
+      "ALTER TABLE requests ADD COLUMN fast_track INTEGER DEFAULT 0",
     ];
     for (const sql of requestColumns) {
       try {
@@ -203,6 +254,7 @@ async function ensureTables(db: D1Database) {
       "CREATE INDEX IF NOT EXISTS idx_requests_prop ON requests(property_id)",
       "CREATE INDEX IF NOT EXISTS idx_support_thread ON support_messages(thread_id, created_at)",
       "CREATE INDEX IF NOT EXISTS idx_support_status ON support_messages(status, created_at)",
+      "CREATE INDEX IF NOT EXISTS idx_promotions_prop ON promotions(property_id, expires_at)",
     ];
     for (const sql of indexes) {
       try {
@@ -223,6 +275,9 @@ function parsePropertyRow(row: any) {
   const hasAuthenticRooms = Boolean(plan && plan.rooms && plan.rooms.length > 0);
   const planStatus = row.plan_status || plan.planStatus || (hasAuthenticRooms ? "verified" : "pending");
   const conciergeRequested = Boolean(row.concierge_requested ?? (plan.conciergeRequested || planStatus === "pending"));
+  const featuredUntil = row.featured_until || null;
+  const hasExpiredPromotion = Boolean(featuredUntil && new Date(featuredUntil).getTime() <= Date.now());
+  const isFeatured = Boolean(row.featured ?? 0) && !hasExpiredPromotion;
 
   return {
     id: row.id,
@@ -250,7 +305,10 @@ function parsePropertyRow(row: any) {
     inventory: JSON.parse(row.inventory_json || "[]"),
     floorPlans: JSON.parse(row.floor_plans_json || "[]"),
     published: Boolean(row.published ?? 1),
-    featured: Boolean(row.featured ?? 0),
+    featured: isFeatured,
+    featuredUntil: isFeatured ? featuredUntil : null,
+    featuredPlan: isFeatured ? (row.featured_plan || null) : null,
+    promotedCity: isFeatured ? (row.promoted_city || null) : null,
     rating: row.rating ?? 5.0,
     reviews: row.reviews_count ?? 0,
     createdAt: row.created_at || new Date().toISOString(),
@@ -518,8 +576,8 @@ export default {
             `INSERT INTO properties (
               id, owner_id, title, type, mode, location, price, price_unit, bedrooms, bathrooms, beds, area,
               description, amenities_json, photos_json, plan_json, owner_name, verification,
-              latitude, longitude, inventory_json, floor_plans_json, published, featured, rating, reviews_count, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              latitude, longitude, inventory_json, floor_plans_json, published, featured, featured_until, featured_plan, promoted_city, rating, reviews_count, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
               owner_id = COALESCE(excluded.owner_id, properties.owner_id),
               title = excluded.title,
@@ -543,7 +601,10 @@ export default {
               inventory_json = excluded.inventory_json,
               floor_plans_json = excluded.floor_plans_json,
               published = excluded.published,
-              featured = excluded.featured,
+              featured = COALESCE(excluded.featured, properties.featured),
+              featured_until = COALESCE(excluded.featured_until, properties.featured_until),
+              featured_plan = COALESCE(excluded.featured_plan, properties.featured_plan),
+              promoted_city = COALESCE(excluded.promoted_city, properties.promoted_city),
               rating = excluded.rating,
               reviews_count = excluded.reviews_count`
           ).bind(
@@ -571,6 +632,9 @@ export default {
             JSON.stringify(body.floorPlans || []),
             body.published ? 1 : 0,
             body.featured ? 1 : 0,
+            body.featuredUntil || null,
+            body.featuredPlan || null,
+            body.promotedCity || null,
             body.rating || 5.0,
             body.reviews || 0,
             body.createdAt || new Date().toISOString()
@@ -600,7 +664,161 @@ export default {
               .bind(body.verification, id)
               .run();
           }
+          if (body.featured !== undefined) {
+            await env.DB.prepare(
+              "UPDATE properties SET featured = ?, featured_until = ?, featured_plan = ?, promoted_city = ? WHERE id = ?"
+            )
+              .bind(
+                body.featured ? 1 : 0,
+                body.featuredUntil || null,
+                body.featuredPlan || null,
+                body.promotedCity || null,
+                id
+              )
+              .run();
+          }
           return json({ success: true, id });
+        }
+
+        // --- PROMOTIONS & SPONSORED SEARCH BOOSTS ---
+
+        // GET /api/promotions
+        if (url.pathname === "/api/promotions" && request.method === "GET") {
+          const { results } = await env.DB.prepare(
+            "SELECT * FROM promotions ORDER BY created_at DESC LIMIT 100"
+          ).all();
+          const list = (results || []).map((r: any) => ({
+            id: r.id,
+            propertyId: r.property_id,
+            propertyTitle: r.property_title,
+            city: r.city,
+            planId: r.plan_id,
+            amount: r.amount,
+            days: r.days,
+            paymentMethod: r.payment_method,
+            paymentRef: r.payment_ref,
+            status: r.status,
+            startsAt: r.starts_at,
+            expiresAt: r.expires_at,
+            createdAt: r.created_at,
+          }));
+          return json(list);
+        }
+
+        // POST /api/promotions (Activate search/map boost or Expedition Partner Spot)
+        if (url.pathname === "/api/promotions" && request.method === "POST") {
+          const body = (await request.json()) as any;
+          const id = body.id || "promo_" + crypto.randomUUID().slice(0, 10);
+          const now = new Date();
+          const days = Math.max(1, Number(body.days) || 7);
+          const expires = new Date(now.getTime() + days * 86400000).toISOString();
+          const startsAt = now.toISOString();
+
+          await env.DB.prepare(
+            `INSERT INTO promotions (
+              id, property_id, property_title, city, plan_id, amount, days,
+              payment_method, payment_ref, status, starts_at, expires_at, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(
+              id,
+              body.propertyId,
+              body.propertyTitle || "Property Boost",
+              body.city || "",
+              body.planId || "boost_7d",
+              Number(body.amount) || 499,
+              days,
+              body.paymentMethod || "upi_manual",
+              body.paymentRef || "",
+              "active",
+              startsAt,
+              expires,
+              startsAt
+            )
+            .run();
+
+          // Immediately mark listing as featured until expiry
+          await env.DB.prepare(
+            "UPDATE properties SET featured = 1, featured_until = ?, featured_plan = ?, promoted_city = ? WHERE id = ?"
+          )
+            .bind(expires, body.planId || "boost_7d", body.city || "", body.propertyId)
+            .run();
+
+          return json({ success: true, id, expiresAt: expires });
+        }
+
+        // --- PAYMENTS ENDPOINTS (RAZORPAY + SHARED MERCHANT SUPPORT) ---
+
+        // POST /api/payments/create-order
+        if (url.pathname === "/api/payments/create-order" && request.method === "POST") {
+          const body = (await request.json()) as any;
+          const amountInr = Math.max(1, Math.round(Number(body.amountInr) || 49));
+          const kind = body.kind || "booking_fee";
+          const referenceId = body.referenceId || "staynth_" + Date.now();
+
+          if (!env.RAZORPAY_KEY_ID || !env.RAZORPAY_KEY_SECRET) {
+            return json({
+              mode: "upi_fallback",
+              upiId: "staynth@upi",
+              amountInr,
+              referenceId,
+            });
+          }
+
+          const auth = btoa(`${env.RAZORPAY_KEY_ID}:${env.RAZORPAY_KEY_SECRET}`);
+          const rzpRes = await fetch("https://api.razorpay.com/v1/orders", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Basic ${auth}`,
+            },
+            body: JSON.stringify({
+              amount: amountInr * 100, // paise
+              currency: "INR",
+              receipt: String(referenceId).slice(0, 40),
+              notes: {
+                app: "staynth",
+                kind,
+                referenceId,
+              },
+            }),
+          });
+
+          if (!rzpRes.ok) {
+            return json({
+              mode: "upi_fallback",
+              upiId: "staynth@upi",
+              amountInr,
+              referenceId,
+            });
+          }
+
+          const order = (await rzpRes.json()) as any;
+          return json({
+            mode: "razorpay",
+            orderId: order.id,
+            keyId: env.RAZORPAY_KEY_ID,
+            amount: order.amount,
+            currency: order.currency || "INR",
+          });
+        }
+
+        // POST /api/payments/verify
+        if (url.pathname === "/api/payments/verify" && request.method === "POST") {
+          const body = (await request.json()) as any;
+          const orderId = body.razorpay_order_id || "";
+          const paymentId = body.razorpay_payment_id || "";
+          const signature = body.razorpay_signature || "";
+
+          if (!env.RAZORPAY_KEY_SECRET || !orderId || !paymentId || !signature) {
+            return json({ verified: false, error: "Missing verification parameters" }, 400);
+          }
+
+          const valid = await verifyRazorpaySignature(orderId, paymentId, signature, env.RAZORPAY_KEY_SECRET);
+          if (!valid) {
+            return json({ verified: false, error: "Invalid payment signature" }, 400);
+          }
+          return json({ verified: true, orderId, paymentId });
         }
 
         // --- REQUESTS ENDPOINTS ---
@@ -622,6 +840,15 @@ export default {
             guests: row.guests,
             message: row.message,
             total: row.total,
+            platformFee: row.platform_fee ?? 49,
+            paymentMode: row.payment_mode || "fee_only",
+            paidOnline: row.paid_online ?? (row.platform_fee ?? 49),
+            payAtHotel: row.pay_at_hotel ?? row.total ?? 0,
+            paymentUtr: row.payment_utr || undefined,
+            razorpayOrderId: row.razorpay_order_id || undefined,
+            razorpayPaymentId: row.razorpay_payment_id || undefined,
+            bundleItems: row.bundle_items_json ? JSON.parse(row.bundle_items_json) : [],
+            fastTrackVerified: Boolean(row.fast_track),
             inventoryId: row.inventory_id,
             status: row.status,
             createdAt: row.created_at,
@@ -635,8 +862,10 @@ export default {
           await env.DB.prepare(
             `INSERT INTO requests (
               id, property_id, property_title, kind, guest_name, email,
-              start_date, end_date, guests, message, total, inventory_id, status, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+              start_date, end_date, guests, message, total, platform_fee, payment_mode,
+              paid_online, pay_at_hotel, payment_utr, razorpay_order_id, razorpay_payment_id,
+              bundle_items_json, fast_track, inventory_id, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
           ).bind(
             req.id,
             req.propertyId,
@@ -649,6 +878,15 @@ export default {
             req.guests || 1,
             req.message || "",
             req.total || 0,
+            req.platformFee ?? 49,
+            req.paymentMode || "fee_only",
+            req.paidOnline ?? (req.platformFee ?? 49),
+            req.payAtHotel ?? req.total ?? 0,
+            req.paymentUtr || null,
+            req.razorpayOrderId || null,
+            req.razorpayPaymentId || null,
+            JSON.stringify(req.bundleItems || []),
+            req.fastTrackVerified ? 1 : 0,
             req.inventoryId || null,
             req.status || "pending",
             req.createdAt || new Date().toISOString()

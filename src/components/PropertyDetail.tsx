@@ -32,6 +32,7 @@ import {
 import { House3D } from "@/components/House3D";
 import { AvailabilityCalendar } from "@/components/AvailabilityCalendar";
 import { exportPropertyBrochure } from "@/lib/brochure";
+import { initiateStayNthPayment } from "@/lib/payments";
 import {
   formatPrice,
   newRequestId,
@@ -90,8 +91,11 @@ export function PropertyDetail({
   const [idFile, setIdFile] = useState<string | null>(null);
   const [idFileName, setIdFileName] = useState("");
   const [selfieFile, setSelfieFile] = useState<string | null>(null);
+  const [paymentMode, setPaymentMode] = useState<"fee_only" | "full_online">("fee_only");
   const [paymentStep, setPaymentStep] = useState<"form" | "upi">("form");
+  const [payingBusy, setPayingBusy] = useState(false);
   const [utrNumber, setUtrNumber] = useState("");
+  const [upiHandle, setUpiHandle] = useState("staynth@upi");
   const selectedInventory = listing.inventory?.find((item) => item.id === inventoryId);
   const nightlyRate = selectedInventory?.price ?? listing.price;
   const today = useMemo(() => new Date().toISOString().slice(0, 10), []);
@@ -142,7 +146,20 @@ export function PropertyDetail({
     reader.readAsDataURL(file);
   };
 
-  const handleProceedToPayment = () => {
+  const payableOnlineNow =
+    listing.priceUnit === "night"
+      ? paymentMode === "full_online"
+        ? total + platformFee
+        : platformFee
+      : 0;
+  const remainingAtHotel =
+    listing.priceUnit === "night"
+      ? paymentMode === "full_online"
+        ? 0
+        : total
+      : total;
+
+  const handleProceedToPayment = async () => {
     if (!guestName.trim() || !email.includes("@")) {
       setError("Enter your name and a valid email address.");
       return;
@@ -167,18 +184,47 @@ export function PropertyDetail({
         setError("Those dates overlap an approved booking. Choose available dates in the calendar.");
         return;
       }
-    }
-    if (listing.priceUnit === "night") {
-      setPaymentStep("upi");
+
+      setPayingBusy(true);
       setError(null);
-    } else {
-      finalizeBooking();
+      const reqId = newRequestId();
+      const payResult = await initiateStayNthPayment({
+        amountInr: payableOnlineNow,
+        kind: paymentMode === "full_online" ? "full_booking" : "booking_fee",
+        referenceId: reqId,
+        title: listing.title,
+        description:
+          paymentMode === "full_online"
+            ? `Full Stay Payment (${nights} nights) — ${listing.title}`
+            : `StayNth Lock Fee — ${listing.title}`,
+        customerName: guestName.trim(),
+        customerEmail: email.trim(),
+      });
+      setPayingBusy(false);
+
+      if (payResult.success && payResult.method === "razorpay") {
+        finalizeBooking({
+          requestId: reqId,
+          razorpayOrderId: payResult.orderId,
+          razorpayPaymentId: payResult.paymentId,
+        });
+        return;
+      }
+      if (payResult.requiresManualUpi) {
+        if (payResult.upiId) setUpiHandle(payResult.upiId);
+        setPaymentStep("upi");
+        return;
+      }
+      setError(payResult.error || "Payment could not be completed. You can retry or switch payment option.");
+      return;
     }
+
+    finalizeBooking();
   };
 
-  const finalizeBooking = () => {
+  const finalizeBooking = (rzp?: { requestId?: string; razorpayOrderId?: string; razorpayPaymentId?: string }) => {
     const request: PropertyRequest = {
-      id: newRequestId(),
+      id: rzp?.requestId || newRequestId(),
       propertyId: listing.id,
       propertyTitle: listing.title,
       kind: listing.mode === "sale" ? "viewing" : "booking",
@@ -190,8 +236,12 @@ export function PropertyDetail({
       message: message.trim(),
       total,
       platformFee: listing.priceUnit === "night" ? platformFee : 0,
-      payAtHotel: total,
+      paymentMode: listing.priceUnit === "night" ? paymentMode : "fee_only",
+      paidOnline: payableOnlineNow,
+      payAtHotel: remainingAtHotel,
       paymentUtr: utrNumber.trim() || undefined,
+      razorpayOrderId: rzp?.razorpayOrderId,
+      razorpayPaymentId: rzp?.razorpayPaymentId,
       fastTrackVerified: fastTrack && !!idFile,
       idPhotoUrl: idFile || undefined,
       selfieUrl: selfieFile || undefined,
@@ -542,12 +592,14 @@ export function PropertyDetail({
 
                     <div className="mt-4 rounded-xl border border-line-soft bg-paper p-3 text-left text-[11px] space-y-1">
                       <div className="flex justify-between">
-                        <span className="text-ink-faint">StayNth Platform Fee:</span>
-                        <span className="font-medium text-emerald-700">₹{platformFee} Paid via UPI</span>
+                        <span className="text-ink-faint">Paid Online:</span>
+                        <span className="font-medium text-emerald-700">₹{payableOnlineNow.toLocaleString()} Paid</span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-ink-faint">Room Tariff:</span>
-                        <span className="font-semibold text-ink">₹{total.toLocaleString()} (Pay at Hotel)</span>
+                        <span className="text-ink-faint">Due at Hotel Check-in:</span>
+                        <span className="font-semibold text-ink">
+                          {remainingAtHotel > 0 ? `₹${remainingAtHotel.toLocaleString()} (Pay at Hotel)` : "₹0 (Paid 100% Online ✓)"}
+                        </span>
                       </div>
                       <div className="flex justify-between">
                         <span className="text-ink-faint">Dates:</span>
@@ -563,25 +615,29 @@ export function PropertyDetail({
                   <div className="space-y-3">
                     <div className="rounded-xl border border-accent/20 bg-gradient-to-b from-orange-50/50 to-white p-3 text-center">
                       <span className="inline-flex rounded-full bg-accent/15 px-2.5 py-0.5 font-mono text-[9px] font-semibold text-accent">
-                        StayNth Booking Guarantee Fee
+                        {paymentMode === "full_online" ? "100% Full Stay Online Payment" : "StayNth Booking Guarantee Fee"}
                       </span>
-                      <p className="mt-1 font-serif text-[26px] font-bold text-ink">₹{platformFee}</p>
-                      <p className="text-[10px] text-ink-soft">Room tariff of <strong className="text-ink">₹{total.toLocaleString()}</strong> is payable directly to hotel at check-in</p>
+                      <p className="mt-1 font-serif text-[26px] font-bold text-ink">₹{payableOnlineNow.toLocaleString()}</p>
+                      <p className="text-[10px] text-ink-soft">
+                        {paymentMode === "full_online"
+                          ? `Includes full ${nights}-night stay + ₹${platformFee} StayNth guarantee (₹0 due at hotel)`
+                          : `Room tariff of ₹${total.toLocaleString()} is payable directly to hotel at check-in`}
+                      </p>
 
                       <div className="mt-3 mx-auto w-36 h-36 rounded-xl border border-line bg-white p-2 flex flex-col items-center justify-center shadow-xs">
                         <div className="w-full h-full border-2 border-dashed border-ink/20 rounded-lg flex flex-col items-center justify-center bg-paper/50">
                           <QrCode className="h-16 w-16 text-ink" />
-                          <span className="mt-1 font-mono text-[8px] font-bold tracking-wider text-ink">UPI: staynth@upi</span>
+                          <span className="mt-1 font-mono text-[8px] font-bold tracking-wider text-ink">UPI: {upiHandle}</span>
                         </div>
                       </div>
 
                       <div className="mt-2.5 flex items-center justify-center gap-1.5 font-mono text-[10px] text-ink-soft">
-                        <span>UPI ID: <strong className="text-ink">staynth@upi</strong></span>
+                        <span>UPI ID: <strong className="text-ink">{upiHandle}</strong></span>
                         <button
                           type="button"
                           onClick={() => {
-                            if (navigator.clipboard) navigator.clipboard.writeText("staynth@upi");
-                            alert("UPI ID 'staynth@upi' copied to clipboard!");
+                            if (navigator.clipboard) navigator.clipboard.writeText(upiHandle);
+                            alert(`UPI ID '${upiHandle}' copied to clipboard!`);
                           }}
                           className="rounded bg-white px-1.5 py-0.5 text-[9px] border border-line hover:text-ink"
                         >
@@ -605,10 +661,10 @@ export function PropertyDetail({
                     {error && <p className="rounded-lg bg-red-50 px-2.5 py-2 text-[10px] text-red-700">{error}</p>}
 
                     <button
-                      onClick={finalizeBooking}
+                      onClick={() => finalizeBooking()}
                       className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent py-2.5 text-[12px] font-semibold text-white transition hover:bg-accent/90 shadow-sm"
                     >
-                      <CheckCircle2 className="h-4 w-4" /> I Have Paid ₹{platformFee} — Confirm Reservation
+                      <CheckCircle2 className="h-4 w-4" /> I Have Paid ₹{payableOnlineNow.toLocaleString()} — Confirm
                     </button>
 
                     <button
@@ -622,7 +678,11 @@ export function PropertyDetail({
                 ) : (
                   <>
                     <p className="text-[20px] font-semibold tracking-[-0.03em] text-ink">{formatPrice(listing)}</p>
-                    <p className="mt-0.5 text-[10px] text-ink-faint">{listing.mode === "sale" ? "Request a property viewing" : "Pay ₹49 fee now · Room tariff payable at hotel"}</p>
+                    <p className="mt-0.5 text-[10px] text-ink-faint">
+                      {listing.mode === "sale"
+                        ? "Request a property viewing"
+                        : "Choose Pay ₹49 Lock Fee or 100% Online Checkout"}
+                    </p>
 
                     <div className="mt-4 space-y-2.5">
                       {listing.inventory && listing.inventory.length > 0 && (
@@ -654,6 +714,43 @@ export function PropertyDetail({
                       <input value={guestName} onChange={(event) => setGuestName(event.target.value)} className={field} placeholder="Your name" aria-label="Your name" />
                       <input type="email" value={email} onChange={(event) => setEmail(event.target.value)} className={field} placeholder="Email address" aria-label="Email address" />
                       <textarea value={message} onChange={(event) => setMessage(event.target.value)} rows={2} className="w-full resize-none rounded-lg border border-line bg-white p-2.5 text-[11px] outline-none focus:border-ink/40" placeholder={listing.mode === "sale" ? "Questions or preferred viewing time..." : "Add a note for the owner..."} />
+
+                      {/* Payment Option Toggle: Lock Fee vs 100% Online */}
+                      {listing.priceUnit === "night" && (
+                        <div className="rounded-xl border border-line bg-paper/70 p-2 space-y-1.5">
+                          <span className="block font-mono text-[8.5px] uppercase tracking-wide text-ink-faint px-1">
+                            Payment Choice
+                          </span>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setPaymentMode("fee_only")}
+                              className={cn(
+                                "rounded-lg border p-2 text-left transition",
+                                paymentMode === "fee_only"
+                                  ? "border-accent bg-white shadow-2xs"
+                                  : "border-transparent bg-transparent text-ink-soft hover:bg-white/60"
+                              )}
+                            >
+                              <span className="block text-[10.5px] font-bold text-ink">Pay ₹{platformFee} + At Hotel</span>
+                              <span className="block text-[9px] text-ink-faint">Lock stay now, pay rent at desk</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPaymentMode("full_online")}
+                              className={cn(
+                                "rounded-lg border p-2 text-left transition",
+                                paymentMode === "full_online"
+                                  ? "border-accent bg-white shadow-2xs"
+                                  : "border-transparent bg-transparent text-ink-soft hover:bg-white/60"
+                              )}
+                            >
+                              <span className="block text-[10.5px] font-bold text-ink">Pay 100% Online</span>
+                              <span className="block text-[9px] text-ink-faint">Single checkout · ₹0 at hotel</span>
+                            </button>
+                          </div>
+                        </div>
+                      )}
 
                       {/* Fast-Track Check-In Card */}
                       {listing.priceUnit === "night" && (
@@ -703,7 +800,11 @@ export function PropertyDetail({
                           <span>Room Tariff ({nights} night{nights > 1 ? "s" : ""}):</span>
                           <span className="font-semibold text-ink">₹{total.toLocaleString()}</span>
                         </div>
-                        <p className="text-[9.5px] text-ink-faint">Payable directly at hotel reception upon check-in</p>
+                        <p className="text-[9.5px] text-ink-faint">
+                          {paymentMode === "full_online"
+                            ? "Included in online checkout (StayNth settles host after check-in)"
+                            : "Payable directly at hotel reception upon check-in"}
+                        </p>
                         <div className="flex items-center justify-between text-ink-soft pt-1 border-t border-line-soft/60">
                           <span className="flex items-center gap-1 text-ink font-medium">
                             <Sparkles className="h-3 w-3 text-accent" /> StayNth Guarantee & Platform Fee:
@@ -712,7 +813,7 @@ export function PropertyDetail({
                         </div>
                         <div className="flex items-center justify-between pt-1 border-t border-line font-medium text-ink">
                           <span>Payable Now Online:</span>
-                          <span className="text-[13px] font-bold text-accent">₹{platformFee}</span>
+                          <span className="text-[13px] font-bold text-accent">₹{payableOnlineNow.toLocaleString()}</span>
                         </div>
                       </div>
                     )}
@@ -721,13 +822,21 @@ export function PropertyDetail({
                     {error && <p className="mt-2 rounded-lg bg-red-50 px-2.5 py-2 text-[10px] text-red-700">{error}</p>}
 
                     <button
-                      onClick={handleProceedToPayment}
-                      className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent py-2.5 text-[12px] font-semibold text-white transition hover:bg-accent/90 shadow-sm"
+                      onClick={() => void handleProceedToPayment()}
+                      disabled={payingBusy}
+                      className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-accent py-2.5 text-[12px] font-semibold text-white transition hover:bg-accent/90 shadow-sm disabled:opacity-50"
                     >
-                      <Send className="h-3.5 w-3.5" /> {listing.priceUnit === "night" ? `Proceed to Book (Pay ₹${platformFee} Fee)` : listing.mode === "sale" ? "Request viewing" : "Request booking"}
+                      <Send className="h-3.5 w-3.5" />
+                      {payingBusy
+                        ? "Connecting Payment…"
+                        : listing.priceUnit === "night"
+                        ? `Pay ₹${payableOnlineNow.toLocaleString()} & Book`
+                        : listing.mode === "sale"
+                        ? "Request viewing"
+                        : "Request booking"}
                     </button>
                     <p className="mt-2 flex items-center justify-center gap-1 text-center font-mono text-[8px] uppercase tracking-wide text-ink-faint">
-                      <ShieldCheck className="h-2.5 w-2.5 text-moss" /> 100% Secure reservation · Instant confirmation
+                      <ShieldCheck className="h-2.5 w-2.5 text-moss" /> Razorpay / UPI Verified · Instant confirmation
                     </p>
                   </>
                 )}

@@ -30,15 +30,20 @@ import {
   ExternalLink,
   Send,
   Download,
+  Crown,
 } from "lucide-react";
 import {
   loadReplicaOrders,
   updateReplicaOrder,
   loadRequests,
   loadListings,
+  loadPromotions,
+  fetchRemotePromotions,
+  fetchRemoteRequests,
   type ReplicaOrder,
   type PropertyRequest,
   type PropertyListing,
+  type PromotionOrder,
 } from "@/lib/properties";
 import { loadFeatureFlags, saveFeatureFlags, type FeatureFlags } from "@/lib/featureFlags";
 import {
@@ -105,8 +110,9 @@ export function AdminPage({
   // Admin Console Active Tab
   const [activeTab, setActiveTab] = useState<"drafting" | "flags" | "bookings" | "team" | "expeditions" | "support" | "android">("drafting");
   const [orders, setOrders] = useState<ReplicaOrder[]>(loadReplicaOrders);
-  const [requests] = useState<PropertyRequest[]>(loadRequests);
+  const [requests, setRequests] = useState<PropertyRequest[]>(loadRequests);
   const [listings] = useState<PropertyListing[]>(loadListings);
+  const [promotions, setPromotions] = useState<PromotionOrder[]>(loadPromotions);
   const [flags, setFlags] = useState<FeatureFlags>(loadFeatureFlags);
   const [selectedOrder, setSelectedOrder] = useState<ReplicaOrder | null>(null);
   const [viewingKycRequest, setViewingKycRequest] = useState<PropertyRequest | null>(null);
@@ -219,6 +225,16 @@ export function AdminPage({
       setTeamLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (authStep !== "authenticated") return;
+    fetchRemoteRequests(true).then((r) => {
+      if (r) setRequests(r);
+    });
+    fetchRemotePromotions().then((p) => {
+      if (p) setPromotions(p);
+    });
+  }, [authStep]);
 
   useEffect(() => {
     if (activeTab === "team" && authStep === "authenticated") {
@@ -589,6 +605,12 @@ export function AdminPage({
   const isFounder = adminUser?.role === "founder";
   const totalRevenue = orders.reduce((sum, o) => sum + (o.amount || 0), 0);
   const totalPlatformFees = requests.reduce((sum, r) => sum + (r.platformFee || 49), 0);
+  const totalPromotionRevenue = promotions.reduce((sum, p) => sum + (p.amount || 0), 0);
+  const totalOnlineCollected = requests.reduce((sum, r) => sum + (r.paidOnline ?? r.platformFee ?? 49), 0);
+  const totalHotelPayoutDue = requests.reduce(
+    (sum, r) => sum + (r.paymentMode === "full_online" ? r.total || 0 : 0),
+    0
+  );
 
   return (
     <div className="flex min-h-screen w-full flex-col bg-paper text-ink">
@@ -887,7 +909,8 @@ export function AdminPage({
             {isFounder && (
               <div className="hidden font-mono text-[11px] text-ink-faint lg:block">
                 Listings: <strong className="text-ink">{listings.length}</strong> · Drafting:{" "}
-                <strong className="text-ink">₹{totalRevenue.toLocaleString()}</strong> · Platform Fees:{" "}
+                <strong className="text-ink">₹{totalRevenue.toLocaleString()}</strong> · Promoted Ads:{" "}
+                <strong className="text-ink">₹{totalPromotionRevenue.toLocaleString()}</strong> · Fees:{" "}
                 <strong className="text-accent">₹{totalPlatformFees.toLocaleString()}</strong>
               </div>
             )}
@@ -1026,20 +1049,87 @@ export function AdminPage({
 
             {/* TAB 2: BOOKINGS & KYC */}
             {activeTab === "bookings" && (
-              <div className="space-y-4">
+              <div className="space-y-5">
                 <div className="flex flex-col justify-between gap-2 sm:flex-row sm:items-center">
                   <div>
-                    <h2 className="font-serif text-[20px] font-bold text-ink">Guest Bookings & KYC Desk</h2>
+                    <h2 className="font-serif text-[20px] font-bold text-ink">Guest Bookings, Payouts & Promoted Revenue</h2>
                     <p className="text-[11.5px] text-ink-soft">
-                      Review customer reservations and inspect Fast-Track Govt IDs for reception key clearance.
+                      Monitor ₹49 lock fees, 100% full online bulk bookings, hotel settlements, and promoted search/map boosts.
                     </p>
                   </div>
-                  {isFounder && (
-                    <span className="font-mono text-[11.5px] text-accent font-semibold">
-                      Total Platform Revenue: ₹{totalPlatformFees.toLocaleString()}
-                    </span>
-                  )}
                 </div>
+
+                {isFounder && (
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                    <div className="rounded-xl border border-amber-300 bg-amber-50/70 p-3.5 shadow-2xs">
+                      <span className="font-mono text-[9.5px] uppercase tracking-wide text-amber-900 font-semibold flex items-center gap-1">
+                        <Crown className="h-3.5 w-3.5 text-accent" /> Search & Map Promotions
+                      </span>
+                      <p className="mt-1 font-serif text-[22px] font-bold text-ink">
+                        ₹{totalPromotionRevenue.toLocaleString()}
+                      </p>
+                      <span className="text-[10px] text-amber-900">{promotions.length} promoted boost{promotions.length === 1 ? "" : "s"}</span>
+                    </div>
+
+                    <div className="rounded-xl border border-line bg-white p-3.5 shadow-2xs">
+                      <span className="font-mono text-[9.5px] uppercase tracking-wide text-ink-faint">
+                        Guest Booking Fees
+                      </span>
+                      <p className="mt-1 font-serif text-[22px] font-bold text-accent">
+                        ₹{totalPlatformFees.toLocaleString()}
+                      </p>
+                      <span className="text-[10px] text-ink-soft">{requests.length} total bookings</span>
+                    </div>
+
+                    <div className="rounded-xl border border-line bg-white p-3.5 shadow-2xs">
+                      <span className="font-mono text-[9.5px] uppercase tracking-wide text-ink-faint">
+                        Online Collected (All)
+                      </span>
+                      <p className="mt-1 font-serif text-[22px] font-bold text-emerald-700">
+                        ₹{totalOnlineCollected.toLocaleString()}
+                      </p>
+                      <span className="text-[10px] text-ink-soft">Razorpay + UPI combined</span>
+                    </div>
+
+                    <div className="rounded-xl border border-line bg-white p-3.5 shadow-2xs">
+                      <span className="font-mono text-[9.5px] uppercase tracking-wide text-ink-faint">
+                        Host Payouts Due
+                      </span>
+                      <p className="mt-1 font-serif text-[22px] font-bold text-ink">
+                        ₹{totalHotelPayoutDue.toLocaleString()}
+                      </p>
+                      <span className="text-[10px] text-ink-soft">From 100% online stays</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Active Hotel Search & Map Promotions Ledger */}
+                {promotions.length > 0 && (
+                  <div className="rounded-xl border border-amber-200 bg-white p-4 shadow-xs space-y-2.5">
+                    <div className="flex items-center justify-between border-b border-line pb-2">
+                      <h3 className="text-[13px] font-bold text-ink flex items-center gap-1.5">
+                        <Crown className="h-4 w-4 text-accent" /> Promoted Search & Map Boosts ({promotions.length})
+                      </h3>
+                      <span className="font-mono text-[10px] text-emerald-700 font-semibold">100% High-Margin Revenue</span>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {promotions.map((p) => (
+                        <div key={p.id} className="rounded-lg border border-line bg-paper/50 p-3 text-[11px] flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="font-semibold text-ink block truncate">{p.propertyTitle}</span>
+                            <span className="text-[10px] text-ink-soft">
+                              {p.city} · {p.days} days · Expires {new Date(p.expiresAt).toLocaleDateString()}
+                            </span>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <span className="font-mono font-bold text-accent">₹{p.amount.toLocaleString()}</span>
+                            <span className="block font-mono text-[9px] text-ink-faint">{p.paymentMethod}</span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
                 {requests.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-line bg-white py-16 text-center shadow-xs">
@@ -1051,42 +1141,68 @@ export function AdminPage({
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {requests.map((req) => (
-                      <div
-                        key={req.id}
-                        className="rounded-xl border border-line bg-white p-4 shadow-xs text-[11.5px]"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono font-semibold text-ink">{req.id}</span>
-                            <span className="text-ink-soft font-medium">{req.propertyTitle}</span>
+                    {requests.map((req) => {
+                      const paidOnline = req.paidOnline ?? req.platformFee ?? 49;
+                      const dueAtHotel = req.payAtHotel ?? (req.paymentMode === "full_online" ? 0 : req.total);
+                      return (
+                        <div
+                          key={req.id}
+                          className="rounded-xl border border-line bg-white p-4 shadow-xs text-[11.5px]"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono font-semibold text-ink">{req.id}</span>
+                              <span className="text-ink-soft font-medium">{req.propertyTitle}</span>
+                              {req.paymentMode === "full_online" && (
+                                <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[9px] font-bold text-emerald-900">
+                                  100% PAID ONLINE
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {isFounder && (
+                                <span className="font-mono text-accent font-bold">
+                                  Paid Online: ₹{paidOnline.toLocaleString()}{" "}
+                                  {req.razorpayPaymentId
+                                    ? `(RZP: ${req.razorpayPaymentId})`
+                                    : req.paymentUtr
+                                    ? `(UTR: ${req.paymentUtr})`
+                                    : ""}
+                                </span>
+                              )}
+                              {req.fastTrackVerified && (
+                                <button
+                                  type="button"
+                                  onClick={() => setViewingKycRequest(req)}
+                                  className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2.5 py-1 font-medium text-emerald-800 hover:bg-emerald-200"
+                                >
+                                  <ShieldCheck className="h-3.5 w-3.5" /> Inspect KYC ID
+                                </button>
+                              )}
+                            </div>
                           </div>
-                          <div className="flex items-center gap-2">
-                            {isFounder && (
-                              <span className="font-mono text-accent font-bold">
-                                Platform Fee: ₹{req.platformFee || 49}{" "}
-                                {req.paymentUtr ? `(UTR: ${req.paymentUtr})` : ""}
-                              </span>
-                            )}
-                            {req.fastTrackVerified && (
-                              <button
-                                type="button"
-                                onClick={() => setViewingKycRequest(req)}
-                                className="inline-flex items-center gap-1 rounded-md bg-emerald-100 px-2.5 py-1 font-medium text-emerald-800 hover:bg-emerald-200"
-                              >
-                                <ShieldCheck className="h-3.5 w-3.5" /> Inspect KYC ID
-                              </button>
-                            )}
-                          </div>
-                        </div>
 
-                        <div className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1.5 text-ink-soft">
-                          <span>Guest: <strong>{req.guestName}</strong> ({req.email})</span>
-                          <span>Dates: <strong>{req.startDate} → {req.endDate || "N/A"}</strong></span>
-                          <span>Tariff: <strong>₹{req.payAtHotel || req.total}</strong></span>
+                          <div className="mt-2.5 flex flex-wrap gap-x-5 gap-y-1.5 text-ink-soft">
+                            <span>Guest: <strong>{req.guestName}</strong> ({req.email})</span>
+                            <span>Dates: <strong>{req.startDate} → {req.endDate || "N/A"}</strong></span>
+                            <span>
+                              Due at Hotel:{" "}
+                              <strong>{dueAtHotel > 0 ? `₹${dueAtHotel.toLocaleString()}` : "₹0 (Paid Online)"}</strong>
+                            </span>
+                          </div>
+
+                          {req.bundleItems && req.bundleItems.length > 0 && (
+                            <div className="mt-2.5 flex flex-wrap gap-1.5">
+                              {req.bundleItems.map((b) => (
+                                <span key={b.dayNumber} className="rounded border border-line bg-paper px-2 py-0.5 font-mono text-[9.5px] text-ink-soft">
+                                  Day {b.dayNumber}: {b.propertyName} (₹{b.pricePerNight.toLocaleString()})
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

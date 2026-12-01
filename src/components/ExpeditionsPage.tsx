@@ -39,12 +39,14 @@ import { StayNthIcon } from "@/components/StayNthLogo";
 import {
   type PropertyRequest,
   type PropertyListing,
+  type BundleStayItem,
   loadRequests,
   saveRequests,
   saveRemoteRequest,
   loadListings,
   createSeedListings,
 } from "@/lib/properties";
+import { initiateStayNthPayment } from "@/lib/payments";
 import { generatePlan } from "@/lib/plan";
 import { PropertyDetail } from "@/components/PropertyDetail";
 import { cn } from "@/utils/cn";
@@ -191,6 +193,11 @@ export function ExpeditionsPage({
   const [bookingSuccess, setBookingSuccess] = useState(false);
   const [includeScootyHold, setIncludeScootyHold] = useState(true);
   const [mobilityPassCode, setMobilityPassCode] = useState<string | null>(null);
+  const [paymentMode, setPaymentMode] = useState<"fee_only" | "full_online">("fee_only");
+  const [paymentStep, setPaymentStep] = useState<"form" | "upi">("form");
+  const [payingBusy, setPayingBusy] = useState(false);
+  const [utrNumber, setUtrNumber] = useState("");
+  const [upiHandle, setUpiHandle] = useState("staynth@upi");
 
   // Offline Companion & Check-in Progress state
   const [checkins, setCheckins] = useState<Record<string, boolean>>(loadCheckins);
@@ -292,13 +299,26 @@ export function ExpeditionsPage({
     return selectedExpedition.days.reduce((acc, d) => acc + d.distanceKm, 0);
   }, [selectedExpedition]);
 
-  const totalStayCost = useMemo(() => {
-    if (!selectedExpedition) return 0;
-    return selectedExpedition.days.reduce((acc, d) => {
-      const stay = d.stays[selectedTier];
-      return acc + (stay?.pricePerNight || 0);
-    }, 0);
+  const paidStayDays = useMemo(() => {
+    if (!selectedExpedition) return [];
+    return selectedExpedition.days.filter(
+      (d) => d.stays[selectedTier] && d.stays[selectedTier].pricePerNight > 0
+    );
   }, [selectedExpedition, selectedTier]);
+
+  const totalStayCost = useMemo(() => {
+    return paidStayDays.reduce((acc, d) => acc + (d.stays[selectedTier]?.pricePerNight || 0), 0);
+  }, [paidStayDays, selectedTier]);
+
+  const bulkPlatformFee = useMemo(() => {
+    const stayLocks = Math.max(1, paidStayDays.length) * 49;
+    const scootyLock = activeRentalHub && includeScootyHold ? 49 : 0;
+    return stayLocks + scootyLock;
+  }, [paidStayDays.length, activeRentalHub, includeScootyHold]);
+
+  const payableOnlineNow =
+    paymentMode === "full_online" ? totalStayCost + bulkPlatformFee : bulkPlatformFee;
+  const remainingAtHotels = paymentMode === "full_online" ? 0 : totalStayCost;
 
   const youtubeVideoId = useMemo(() => {
     if (!selectedExpedition?.youtubeUrl) return null;
@@ -308,6 +328,81 @@ export function ExpeditionsPage({
     return match ? match[1] : null;
   }, [selectedExpedition?.youtubeUrl]);
 
+  const finalizeCircuitBooking = (rzp?: {
+    requestId?: string;
+    razorpayOrderId?: string;
+    razorpayPaymentId?: string;
+  }) => {
+    if (!selectedExpedition) return;
+
+    const pass =
+      activeRentalHub && includeScootyHold
+        ? `GOK-PASS-${Math.floor(1000 + Math.random() * 9000)}`
+        : null;
+    if (pass) {
+      setMobilityPassCode(pass);
+    }
+
+    const bundleItems: BundleStayItem[] = paidStayDays.map((d, index) => {
+      const stay = d.stays[selectedTier];
+      const checkIn = new Date(startDate);
+      checkIn.setDate(checkIn.getDate() + index);
+      const checkOut = new Date(checkIn);
+      checkOut.setDate(checkOut.getDate() + 1);
+      return {
+        dayNumber: d.dayNumber,
+        propertyId: stay.propertyId,
+        propertyName: stay.name,
+        city: d.toLocation,
+        checkIn: checkIn.toISOString().split("T")[0],
+        checkOut: checkOut.toISOString().split("T")[0],
+        pricePerNight: stay.pricePerNight,
+      };
+    });
+
+    const firstCheckIn = bundleItems[0]?.checkIn || startDate;
+    const lastCheckOut = bundleItems[bundleItems.length - 1]?.checkOut || startDate;
+    const scootyNote = pass
+      ? ` • [StayNth Priority Scooty Pass: ${pass} (${activeRentalHub?.vehicle} @ ${activeRentalHub?.pickup})]`
+      : "";
+
+    // Exactly 1 consolidated bulk booking write to D1 for the entire circuit
+    const bulkRequest: PropertyRequest = {
+      id: rzp?.requestId || `req_bulk_${Date.now()}`,
+      propertyId: `exp_${selectedExpedition.id}`,
+      propertyTitle: `BULK CIRCUIT (${bundleItems.length} Stays): ${selectedExpedition.title} [${selectedTier.toUpperCase()}]`,
+      kind: "booking",
+      guestName: guestName.trim(),
+      email: email.trim(),
+      startDate: firstCheckIn,
+      endDate: lastCheckOut,
+      guests: 2,
+      message: `Bulk Itinerary: ${bundleItems.map((b) => `Day ${b.dayNumber}: ${b.propertyName}`).join(" -> ")}${scootyNote} • Contact: ${phone}`,
+      total: totalStayCost,
+      platformFee: bulkPlatformFee,
+      paymentMode,
+      paidOnline: payableOnlineNow,
+      payAtHotel: remainingAtHotels,
+      paymentUtr: utrNumber.trim() || undefined,
+      razorpayOrderId: rzp?.razorpayOrderId,
+      razorpayPaymentId: rzp?.razorpayPaymentId,
+      bundleItems,
+      status: "pending",
+      fastTrackVerified: fastTrackKyc,
+      createdAt: new Date().toISOString(),
+    };
+
+    const currentRequests = loadRequests();
+    saveRequests([bulkRequest, ...currentRequests]);
+    saveRemoteRequest(bulkRequest);
+
+    setPaymentStep("form");
+    setBookingSuccess(true);
+    showToast(
+      `Circuit reserved in 1 bulk checkout (${bundleItems.length} stays)!`
+    );
+  };
+
   const handleCircuitBooking = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedExpedition) return;
@@ -316,52 +411,37 @@ export function ExpeditionsPage({
       return;
     }
 
-    const pass = activeRentalHub && includeScootyHold ? `GOK-PASS-${Math.floor(1000 + Math.random() * 9000)}` : null;
-    if (pass) {
-      setMobilityPassCode(pass);
-    }
+    setPayingBusy(true);
+    const reqId = `req_bulk_${Date.now()}`;
+    const payResult = await initiateStayNthPayment({
+      amountInr: payableOnlineNow,
+      kind: "bulk_expedition",
+      referenceId: reqId,
+      title: selectedExpedition.title,
+      description:
+        paymentMode === "full_online"
+          ? `Full Bulk Circuit (${paidStayDays.length} stays) — ${selectedExpedition.title}`
+          : `Circuit Lock Fee (${paidStayDays.length} stays) — ${selectedExpedition.title}`,
+      customerName: guestName.trim(),
+      customerEmail: email.trim(),
+      customerPhone: phone.trim(),
+    });
+    setPayingBusy(false);
 
-    const currentRequests = loadRequests();
-    const createdRequests: PropertyRequest[] = selectedExpedition.days
-      .filter((d) => d.stays[selectedTier] && d.stays[selectedTier].pricePerNight > 0)
-      .map((d, index) => {
-        const stay = d.stays[selectedTier];
-        const checkIn = new Date(startDate);
-        checkIn.setDate(checkIn.getDate() + index);
-        const checkOut = new Date(checkIn);
-        checkOut.setDate(checkOut.getDate() + 1);
-
-        const scootyNote = pass && index === 0 ? ` • [StayNth Priority Scooty Pass: ${pass} (${activeRentalHub?.vehicle} @ ${activeRentalHub?.pickup})]` : "";
-
-        return {
-          id: `req_exp_${Date.now()}_${index}`,
-          propertyId: stay.propertyId || `prop_${selectedExpedition.id}_day${d.dayNumber}`,
-          propertyTitle: `${stay.name} (${d.toLocation}) [${selectedTier.toUpperCase()}]`,
-          kind: "booking",
-          guestName: guestName.trim(),
-          email: email.trim(),
-          startDate: checkIn.toISOString().split("T")[0],
-          endDate: checkOut.toISOString().split("T")[0],
-          guests: 2,
-          message: `Founder Expedition: ${selectedExpedition.title} • Day ${d.dayNumber} Stay (${d.fromLocation} ➔ ${d.toLocation})${scootyNote} • Contact: ${phone}`,
-          total: stay.pricePerNight + 49 + (pass && index === 0 ? 49 : 0),
-          payAtHotel: stay.pricePerNight,
-          platformFee: 49 + (pass && index === 0 ? 49 : 0),
-          paymentUtr: `UTR-EXP-${Math.floor(100000 + Math.random() * 900000)}`,
-          status: "pending",
-          fastTrackVerified: fastTrackKyc,
-          createdAt: new Date().toISOString(),
-        };
+    if (payResult.success && payResult.method === "razorpay") {
+      finalizeCircuitBooking({
+        requestId: reqId,
+        razorpayOrderId: payResult.orderId,
+        razorpayPaymentId: payResult.paymentId,
       });
-
-    const updated = [...createdRequests, ...currentRequests];
-    saveRequests(updated);
-    for (const r of createdRequests) {
-      saveRemoteRequest(r);
+      return;
     }
-
-    setBookingSuccess(true);
-    showToast(`Circuit reserved! Confirmed ${createdRequests.length} partner stays.`);
+    if (payResult.requiresManualUpi) {
+      if (payResult.upiId) setUpiHandle(payResult.upiId);
+      setPaymentStep("upi");
+      return;
+    }
+    showToast(payResult.error || "Payment cancelled or incomplete.");
   };
 
   const toggleCheckin = (id: string) => {
@@ -1262,7 +1342,7 @@ export function ExpeditionsPage({
                       Reserve All Circuit Stays
                     </h3>
                     <p className="text-[11.5px] text-white/80 mt-1">
-                      Lock in all stops in 1-click. 100% pay at partner stays on arrival with fast-track KYC.
+                      Book all {paidStayDays.length} circuit stays in 1 single checkout — choose Lock Fee or 100% Full Online.
                     </p>
                   </div>
 
@@ -1275,8 +1355,23 @@ export function ExpeditionsPage({
                         Circuit Stays Reserved!
                       </h4>
                       <p className="text-[12px] text-ink-soft leading-relaxed">
-                        Your bookings for the <strong>{selectedExpedition.title}</strong> have been secured. The partner homestays and resorts along the route have been notified of your arrival.
+                        Your bulk reservation for <strong>{selectedExpedition.title}</strong> ({paidStayDays.length} stays) is confirmed in 1 bundled booking.
                       </p>
+
+                      <div className="rounded-xl border border-line bg-paper p-3 text-left text-[11px] font-mono space-y-1">
+                        <div className="flex justify-between">
+                          <span className="text-ink-faint">Paid Online Now:</span>
+                          <strong className="text-emerald-700">₹{payableOnlineNow.toLocaleString()} ✓</strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span className="text-ink-faint">Due at Partner Hotels:</span>
+                          <strong className="text-ink">
+                            {remainingAtHotels > 0
+                              ? `₹${remainingAtHotels.toLocaleString()} (Pay at Check-in)`
+                              : "₹0 (Paid 100% Online ✓)"}
+                          </strong>
+                        </div>
+                      </div>
 
                       {/* PRIORITY MOBILITY PASS VOUCHER (if selected) */}
                       {mobilityPassCode && activeRentalHub && (
@@ -1308,7 +1403,7 @@ export function ExpeditionsPage({
                         </div>
                       )}
 
-                      {/* Breakdown of all 4 booked stays with 3D models */}
+                      {/* Breakdown of all booked stays with 3D models */}
                       <div className="mt-4 space-y-2 text-left">
                         <div className="text-[10px] font-mono uppercase tracking-wider text-ink-faint font-semibold flex items-center justify-between">
                           <span>Circuit Hotel Vouchers</span>
@@ -1347,7 +1442,13 @@ export function ExpeditionsPage({
 
                               <div className="flex items-center justify-between border-t border-line-soft pt-1 font-mono text-[10px] text-ink-soft">
                                 <span>Tariff: {dayStay.pricePerNight > 0 ? `₹${dayStay.pricePerNight.toLocaleString()}` : "Return Leg"}</span>
-                                <span className="text-emerald-700 font-bold">100% Pay at Hotel</span>
+                                <span className="text-emerald-700 font-bold">
+                                  {dayStay.pricePerNight <= 0
+                                    ? "Return Leg"
+                                    : paymentMode === "full_online"
+                                    ? "Paid 100% Online ✓"
+                                    : "Pay at Hotel"}
+                                </span>
                               </div>
                             </div>
                           );
@@ -1361,14 +1462,18 @@ export function ExpeditionsPage({
                         className="w-full flex items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2.5 text-[12px] font-bold text-white hover:bg-indigo-700 shadow-sm transition"
                       >
                         <Calendar className="h-4 w-4" />
-                        <span>Sync 4 Days to Phone Alarms (.ics)</span>
+                        <span>Sync {selectedExpedition.days.length} Days to Phone Alarms (.ics)</span>
                       </button>
 
                       <div className="rounded-xl bg-paper p-3 font-mono text-[10.5px] text-ink-soft border border-line text-left space-y-1">
                         <div className="text-emerald-700 font-semibold flex items-center gap-1">
                           <Check className="h-3.5 w-3.5" /> Fast-Track KYC Transmitted
                         </div>
-                        <div>Zero Advance Deposit • Hand over ID at front desks for immediate room keys.</div>
+                        <div>
+                          {paymentMode === "full_online"
+                            ? "Single Bulk Invoice Confirmed · Zero payment needed at hotel check-in."
+                            : "Show booking vouchers at front desks for immediate room keys."}
+                        </div>
                       </div>
 
                       <button
@@ -1381,31 +1486,155 @@ export function ExpeditionsPage({
                         Book Another Group
                       </button>
                     </div>
+                  ) : paymentStep === "upi" ? (
+                    <div className="p-6 space-y-4">
+                      <div className="rounded-xl border border-accent/25 bg-gradient-to-b from-amber-50/70 to-white p-4 text-center">
+                        <span className="inline-flex rounded-full bg-accent/15 px-2.5 py-0.5 font-mono text-[9px] font-bold text-accent uppercase">
+                          {paymentMode === "full_online"
+                            ? `Bulk Trip · 100% Online (${paidStayDays.length} Stays)`
+                            : `Bulk Circuit Lock (${paidStayDays.length} Stays)`}
+                        </span>
+                        <p className="mt-1 font-serif text-[28px] font-bold text-ink">
+                          ₹{payableOnlineNow.toLocaleString()}
+                        </p>
+                        <p className="text-[11px] text-ink-soft">
+                          {paymentMode === "full_online"
+                            ? `Covers all ${paidStayDays.length} partner stays + StayNth guarantee fee (₹0 due at hotels)`
+                            : `Locks all ${paidStayDays.length} stays${activeRentalHub && includeScootyHold ? " + Scooty Pass" : ""}. Remaining ₹${totalStayCost.toLocaleString()} payable at hotels.`}
+                        </p>
+
+                        <div className="mt-3 mx-auto w-36 h-36 rounded-xl border border-line bg-white p-2 flex flex-col items-center justify-center shadow-xs">
+                          <div className="w-full h-full border-2 border-dashed border-ink/20 rounded-lg flex flex-col items-center justify-center bg-paper/50">
+                            <QrCode className="h-16 w-16 text-ink" />
+                            <span className="mt-1 font-mono text-[8px] font-bold tracking-wider text-ink">
+                              UPI: {upiHandle}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="mt-2.5 flex items-center justify-center gap-1.5 font-mono text-[10px] text-ink-soft">
+                          <span>
+                            UPI ID: <strong className="text-ink">{upiHandle}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (navigator.clipboard) navigator.clipboard.writeText(upiHandle);
+                              showToast(`Copied ${upiHandle}`);
+                            }}
+                            className="rounded bg-white px-1.5 py-0.5 text-[9px] border border-line hover:text-ink"
+                          >
+                            Copy
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block mb-1 font-mono text-[9px] uppercase tracking-wide text-ink-faint">
+                          12-Digit UPI Transaction / UTR No. (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={utrNumber}
+                          onChange={(e) => setUtrNumber(e.target.value)}
+                          placeholder="e.g. 431289456712"
+                          className="w-full rounded-xl border border-line bg-paper px-3 py-2 text-[12px] text-ink outline-none focus:border-ink"
+                        />
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => finalizeCircuitBooking()}
+                        className="w-full rounded-xl bg-accent py-3 text-[12.5px] font-bold text-white shadow-md hover:bg-accent/90 transition flex items-center justify-center gap-1.5"
+                      >
+                        <Check className="h-4 w-4" />
+                        <span>I Have Paid ₹{payableOnlineNow.toLocaleString()} — Confirm Circuit</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setPaymentStep("form")}
+                        className="w-full py-1 text-center text-[11px] text-ink-faint hover:text-ink"
+                      >
+                        ← Back to circuit details
+                      </button>
+                    </div>
                   ) : (
                     <form onSubmit={handleCircuitBooking} className="p-6 space-y-4">
+                      {/* Bulk Payment Mode Selector */}
+                      <div className="rounded-xl border border-line bg-paper/70 p-2 space-y-1.5">
+                        <span className="block font-mono text-[9px] uppercase tracking-wide text-ink-faint px-1">
+                          Select Bulk Checkout Mode
+                        </span>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setPaymentMode("fee_only")}
+                            className={cn(
+                              "rounded-lg border p-2 text-left transition",
+                              paymentMode === "fee_only"
+                                ? "border-accent bg-white shadow-2xs"
+                                : "border-transparent bg-transparent text-ink-soft hover:bg-white/60"
+                            )}
+                          >
+                            <span className="block text-[10.5px] font-bold text-ink">
+                              Lock Only (₹{bulkPlatformFee})
+                            </span>
+                            <span className="block text-[9px] text-ink-faint">
+                              Pay hotels on arrival
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentMode("full_online")}
+                            className={cn(
+                              "rounded-lg border p-2 text-left transition",
+                              paymentMode === "full_online"
+                                ? "border-accent bg-white shadow-2xs"
+                                : "border-transparent bg-transparent text-ink-soft hover:bg-white/60"
+                            )}
+                          >
+                            <span className="block text-[10.5px] font-bold text-ink">
+                              Pay 100% Online
+                            </span>
+                            <span className="block text-[9px] text-ink-faint">
+                              Single bulk invoice · ₹0 at hotel
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+
                       {/* Circuit Price Summary */}
-                      <div className="rounded-xl border border-line bg-paper-deep p-4">
+                      <div className="rounded-xl border border-line bg-paper-deep p-4 space-y-1.5">
                         <div className="flex items-center justify-between text-[12px]">
-                          <span className="text-ink-soft">Tier Selected:</span>
+                          <span className="text-ink-soft">Tier Selected ({paidStayDays.length} stays):</span>
                           <span className="font-bold uppercase font-mono text-ink">
                             {selectedTier}
                           </span>
                         </div>
-                        <div className="flex items-center justify-between text-[12px] mt-1.5">
+                        <div className="flex items-center justify-between text-[12px]">
                           <span className="text-ink-soft">Total Stays Cost:</span>
-                          <span className="font-serif text-[16px] font-bold text-ink">
+                          <span className="font-serif text-[15px] font-bold text-ink">
                             ₹{totalStayCost.toLocaleString()}
                           </span>
                         </div>
-                        {activeRentalHub && includeScootyHold && (
-                          <div className="flex items-center justify-between text-[11px] mt-1 text-emerald-800">
-                            <span>Priority Scooty Pass:</span>
-                            <span className="font-mono font-bold">+₹49 lock fee</span>
-                          </div>
-                        )}
-                        <div className="flex items-center justify-between text-[10.5px] text-ink-faint mt-1">
-                          <span>Pay at check-in / pickup:</span>
-                          <span>100% direct to hosts & shop</span>
+                        <div className="flex items-center justify-between text-[11px] text-ink-soft">
+                          <span>Circuit Lock & Priority Pass Fee:</span>
+                          <span className="font-mono font-semibold text-ink">₹{bulkPlatformFee}</span>
+                        </div>
+                        <div className="flex items-center justify-between border-t border-line pt-1.5 text-[12px]">
+                          <span className="font-semibold text-ink">Payable Now Online:</span>
+                          <span className="font-serif text-[17px] font-bold text-accent">
+                            ₹{payableOnlineNow.toLocaleString()}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[10px] text-ink-faint">
+                          <span>Payable at hotels later:</span>
+                          <span>
+                            {remainingAtHotels > 0
+                              ? `₹${remainingAtHotels.toLocaleString()} at check-in`
+                              : "₹0 (Paid in full online ✓)"}
+                          </span>
                         </div>
                       </div>
 
@@ -1514,14 +1743,19 @@ export function ExpeditionsPage({
 
                       <button
                         type="submit"
-                        className="w-full rounded-xl bg-accent py-3 text-[13px] font-bold text-white shadow-md hover:bg-accent/90 transition flex items-center justify-center gap-2 group"
+                        disabled={payingBusy}
+                        className="w-full rounded-xl bg-accent py-3 text-[13px] font-bold text-white shadow-md hover:bg-accent/90 transition flex items-center justify-center gap-2 group disabled:opacity-50"
                       >
-                        <span>Reserve All {selectedExpedition.days.length} Circuit Stays</span>
+                        <span>
+                          {payingBusy
+                            ? "Connecting Payment…"
+                            : `Pay ₹${payableOnlineNow.toLocaleString()} & Book All ${paidStayDays.length} Stays`}
+                        </span>
                         <ArrowRight className="h-4 w-4 group-hover:translate-x-1 transition" />
                       </button>
 
                       <p className="text-center text-[10.5px] text-ink-faint">
-                        Zero platform markup • Direct partner property support
+                        Single Razorpay / UPI checkout · 1 DB write bundle
                       </p>
                     </form>
                   )}

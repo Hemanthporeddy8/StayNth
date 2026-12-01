@@ -642,6 +642,9 @@ export function loadLocalExpeditions(): Expedition[] {
   }
 }
 
+const EXPEDITIONS_SYNCED_AT_KEY = "staynth.expeditions.synced-at.v1";
+const EXPEDITIONS_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
 export function saveLocalExpeditions(expeditions: Expedition[]): void {
   try {
     localStorage.setItem(EXPEDITIONS_STORAGE_KEY, JSON.stringify(expeditions));
@@ -650,13 +653,24 @@ export function saveLocalExpeditions(expeditions: Expedition[]): void {
   }
 }
 
-export async function fetchRemoteExpeditions(): Promise<Expedition[] | null> {
+export async function fetchRemoteExpeditions(force = false): Promise<Expedition[] | null> {
   try {
+    if (!force) {
+      const syncedAt = Number(localStorage.getItem(EXPEDITIONS_SYNCED_AT_KEY) || 0);
+      if (syncedAt && Date.now() - syncedAt < EXPEDITIONS_CACHE_TTL_MS && localStorage.getItem(EXPEDITIONS_STORAGE_KEY)) {
+        return null;
+      }
+    }
     const res = await fetch("/api/expeditions");
     if (!res.ok) return null;
     const data = await res.json();
     if (Array.isArray(data) && data.length > 0) {
       saveLocalExpeditions(data);
+      try {
+        localStorage.setItem(EXPEDITIONS_SYNCED_AT_KEY, String(Date.now()));
+      } catch {
+        // ignore
+      }
       return data;
     }
     return null;
@@ -667,6 +681,7 @@ export async function fetchRemoteExpeditions(): Promise<Expedition[] | null> {
 
 export async function saveRemoteExpedition(exp: Expedition, token?: string | null): Promise<boolean> {
   try {
+    localStorage.removeItem(EXPEDITIONS_SYNCED_AT_KEY);
     const res = await fetch("/api/expeditions", {
       method: "POST",
       headers: {
@@ -684,6 +699,7 @@ export async function saveRemoteExpedition(exp: Expedition, token?: string | nul
 
 export async function deleteRemoteExpedition(id: string, token?: string | null): Promise<boolean> {
   try {
+    localStorage.removeItem(EXPEDITIONS_SYNCED_AT_KEY);
     const res = await fetch(`/api/expeditions/${id}`, {
       method: "DELETE",
       headers: token ? { Authorization: `Bearer ${token}` } : {},

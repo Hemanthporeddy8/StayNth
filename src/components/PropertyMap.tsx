@@ -2,10 +2,9 @@ import { useEffect, useRef, useState, useCallback } from "react";
 import * as maplibregl from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import * as pmtiles from "pmtiles";
-import { layers as protomapsLayers, labels as protomapsLabels } from "protomaps-themes-base";
-import type { PropertyListing } from "@/lib/properties";
-import { Compass, Layers, MapPin, Maximize2, Moon, Sun, Sparkles, Zap, Navigation } from "lucide-react";
-import { cn } from "@/utils/cn";
+import { layers as protomapsLayers, namedTheme } from "protomaps-themes-base";
+import { isListingPromoted, type PropertyListing } from "@/lib/properties";
+import { Moon, Sun, Zap, Navigation } from "lucide-react";
 
 const RYDEALOT_PMTILES_URL = "https://rydealot-supermaps-api.rydealotmaps.workers.dev/api/v1/pmtiles/india.pmtiles";
 
@@ -34,10 +33,7 @@ function buildMapStyle(theme: "light" | "dark") {
         attribution: "© Rydealot Maps · OpenStreetMap",
       },
     },
-    layers: [
-      ...protomapsLayers("protomaps", theme),
-      ...protomapsLabels("protomaps", theme),
-    ],
+    layers: protomapsLayers("protomaps", namedTheme(theme), { lang: "en" }),
   };
 }
 
@@ -109,16 +105,20 @@ export function PropertyMap({
       bounds.extend([lng, lat]);
       validCount++;
 
+      const promoted = isListingPromoted(listing);
+
       // Create Custom Interactive Marker DOM element
       const el = document.createElement("div");
       el.className = "group cursor-pointer select-none";
       el.innerHTML = `
         <div class="relative flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold shadow-md transition-all duration-200 transform group-hover:scale-110 group-hover:z-50 ${
-          listing.mine
-            ? "bg-amber-600 text-white ring-2 ring-amber-300"
+          promoted
+            ? "bg-amber-500 text-stone-950 ring-2 ring-amber-200"
+            : listing.mine
+            ? "bg-amber-700 text-white ring-2 ring-amber-300"
             : "bg-stone-900 text-white ring-2 ring-white hover:bg-black"
         }">
-          <span class="text-[10px]">🏡</span>
+          <span class="text-[10px]">${promoted ? "⭐" : "🏡"}</span>
           <span>₹${listing.price.toLocaleString()}</span>
         </div>
       `;
@@ -130,10 +130,11 @@ export function PropertyMap({
         maxWidth: "240px",
       }).setHTML(`
         <div class="p-2 space-y-1.5 font-sans">
+          ${promoted ? `<div class="inline-block rounded bg-amber-100 px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-wide text-amber-900">⭐ Featured / Promoted</div>` : ""}
           <div class="font-bold text-[12px] text-stone-900 line-clamp-1">${listing.title}</div>
-          <div class="text-[10px] text-stone-500 flex items-center justify-between">
-            <span>📍 ${listing.city}</span>
-            <span class="font-semibold text-amber-700 font-mono">₹${listing.price.toLocaleString()}/night</span>
+          <div class="text-[10px] text-stone-500 flex items-center justify-between gap-2">
+            <span class="truncate">📍 ${listing.location}</span>
+            <span class="font-semibold text-amber-700 font-mono shrink-0">₹${listing.price.toLocaleString()}/${listing.priceUnit}</span>
           </div>
           <div class="text-[9.5px] text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200 font-medium">
             📐 1:1 Interactive 3D Walkthrough

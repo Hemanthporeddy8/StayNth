@@ -30,10 +30,14 @@ import {
   Compass,
   Phone,
   Smartphone,
+  Crown,
+  RefreshCw,
+  Zap,
 } from "lucide-react";
 import type { Plan } from "@/types";
 import { ListPropertyDialog } from "@/components/ListPropertyDialog";
 import { PropertyDetail } from "@/components/PropertyDetail";
+import { PromoteListingModal } from "@/components/PromoteListingModal";
 import { clearDraft, peekDraft } from "@/lib/listingDraft";
 import { PropertyMap } from "@/components/PropertyMap";
 import { CompareDialog } from "@/components/CompareDialog";
@@ -45,6 +49,8 @@ import { fetchCurrentUser, logoutUser, type User } from "@/lib/auth";
 import { StayNthIcon } from "@/components/StayNthLogo";
 import {
   formatPrice,
+  isListingPromoted,
+  getListingsCacheAgeLabel,
   PROPERTY_TYPE_LABEL,
   loadListings,
   loadRequests,
@@ -142,6 +148,9 @@ export function PropertiesApp({
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [featureFlags] = useState<FeatureFlags>(loadFeatureFlags);
   const [roadTripOpen, setRoadTripOpen] = useState(false);
+  const [promotingListing, setPromotingListing] = useState<PropertyListing | null>(null);
+  const [syncingCloud, setSyncingCloud] = useState(false);
+  const [cacheAgeLabel, setCacheAgeLabel] = useState<string>(getListingsCacheAgeLabel);
 
   // Fetch authenticated user on load
   useEffect(() => {
@@ -150,42 +159,42 @@ export function PropertiesApp({
     });
   }, []);
 
-  // Sync with Cloudflare D1 on mount
-  useEffect(() => {
-    let cancelled = false;
-    async function syncCloud() {
-      try {
-        const [remoteProperties, remoteRequests] = await Promise.all([
-          fetchRemoteListings(),
-          fetchRemoteRequests(),
-        ]);
-        if (cancelled) return;
+  // Sync with Cloudflare D1 respecting 30-min Phone Cache Expiry Timer
+  const runCloudSync = useCallback(async (force = false) => {
+    setSyncingCloud(true);
+    try {
+      const [{ listings: remoteProperties }, remoteRequests] = await Promise.all([
+        fetchRemoteListings(force),
+        fetchRemoteRequests(force),
+      ]);
 
-        if (remoteProperties !== null) {
-          if (remoteProperties.length > 0) {
-            setListings(remoteProperties);
-          } else {
-            const seeds = loadListings();
-            setListings(seeds);
-            for (const item of seeds) {
-              await saveRemoteListing(item);
-            }
+      if (remoteProperties !== null) {
+        if (remoteProperties.length > 0) {
+          setListings(remoteProperties);
+        } else {
+          const seeds = loadListings();
+          setListings(seeds);
+          for (const item of seeds) {
+            await saveRemoteListing(item);
           }
         }
-
-        if (remoteRequests !== null && remoteRequests.length > 0) {
-          setRequests(remoteRequests);
-        }
-      } catch {
-        // sync failed, keep local
       }
-    }
 
-    syncCloud();
-    return () => {
-      cancelled = true;
-    };
+      if (remoteRequests !== null && remoteRequests.length > 0) {
+        setRequests(remoteRequests);
+      }
+      setCacheAgeLabel(getListingsCacheAgeLabel());
+      if (force) setNotice("Synced latest stays from Cloudflare D1");
+    } catch {
+      // sync failed, keep local phone cache
+    } finally {
+      setSyncingCloud(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void runCloudSync(false);
+  }, [runCloudSync]);
 
   useEffect(() => {
     try {
@@ -239,9 +248,9 @@ export function PropertiesApp({
       if (sort === "price-low") return a.price - b.price;
       if (sort === "price-high") return b.price - a.price;
       if (sort === "area") return b.area - a.area;
-      return Number(b.featured) - Number(a.featured) || b.createdAt.localeCompare(a.createdAt);
+      return Number(isListingPromoted(b)) - Number(isListingPromoted(a)) || b.createdAt.localeCompare(a.createdAt);
     });
-  }, [listings, tab, query, type, mode, bhk, sort]);
+  }, [listings, tab, query, type, mode, bhk, sort, currentUser]);
 
   const selectedListing = selected ? listings.find((listing) => listing.id === selected.id) ?? null : null;
   const pendingCount = requests.filter((request) => request.status === "pending").length;
@@ -452,7 +461,7 @@ export function PropertiesApp({
                     <Phone className="h-3.5 w-3.5 text-emerald-600" /> WhatsApp Sketch
                   </a>
                   <button
-                    onClick={() => openDetail(myPendingProperties[0], "photos")}
+                    onClick={() => setSelected({ id: myPendingProperties[0].id, view: "photos" })}
                     className="flex items-center gap-1.5 rounded-xl bg-ink px-3 py-2 text-[11px] font-semibold text-white shadow-2xs hover:bg-ink/90 transition"
                   >
                     <Eye className="h-3.5 w-3.5" /> View Listing
@@ -508,7 +517,20 @@ export function PropertiesApp({
                   </button>
                 )}
                 <button onClick={() => setCompareOpen(true)} disabled={compareIds.length < 2} className="flex items-center gap-1 rounded-lg border border-line px-2.5 py-1.5 text-[9.5px] text-ink-soft disabled:opacity-40"><GitCompare className="h-3.5 w-3.5" /> Compare ({compareIds.length})</button>
-                <span className="ml-auto shrink-0 pr-2 font-mono text-[9px] uppercase tracking-wide text-ink-faint">{visible.length} result{visible.length === 1 ? "" : "s"}</span>
+                <div className="ml-auto flex items-center gap-2 pr-1">
+                  <button
+                    type="button"
+                    onClick={() => void runCloudSync(true)}
+                    disabled={syncingCloud}
+                    className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50/70 px-2 py-1 font-mono text-[8.5px] text-emerald-800 hover:bg-emerald-100 transition"
+                    title="Searches filter 100% locally in phone memory (0 DB writes). Click to force refresh from D1."
+                  >
+                    <Zap className="h-2.5 w-2.5 text-emerald-600" />
+                    <span>0 DB writes · {cacheAgeLabel}</span>
+                    <RefreshCw className={cn("h-2.5 w-2.5 ml-0.5", syncingCloud && "animate-spin")} />
+                  </button>
+                  <span className="shrink-0 font-mono text-[9px] uppercase tracking-wide text-ink-faint">{visible.length} result{visible.length === 1 ? "" : "s"}</span>
+                </div>
               </div>
             </div>
 
@@ -528,6 +550,7 @@ export function PropertiesApp({
                       setListings((current) => current.map((item) => item.id === listing.id ? { ...item, verification: "pending" } : item));
                       setNotice("Verification request saved as pending");
                     }}
+                    onPromote={() => setPromotingListing(listing)}
                     onFavorite={() => toggleFavorite(listing.id)}
                     onOpen={(view) => setSelected({ id: listing.id, view })}
                     onToggle={() => {
@@ -661,6 +684,21 @@ export function PropertiesApp({
           setNotice(`Trip Stop Booked: ${newReq.propertyTitle}`);
         }}
       />
+      {promotingListing && (
+        <PromoteListingModal
+          listing={promotingListing}
+          onClose={() => setPromotingListing(null)}
+          onPromoted={(patch, order) => {
+            setListings((current) =>
+              current.map((item) =>
+                item.id === promotingListing.id ? { ...item, ...patch } : item
+              )
+            );
+            setPromotingListing(null);
+            setNotice(`⭐ ${promotingListing.title} promoted for ${order.days} days!`);
+          }}
+        />
+      )}
       {notice && (
         <div className="animate-toast fixed bottom-5 left-1/2 z-[90] flex -translate-x-1/2 items-center gap-2 rounded-full bg-ink px-4 py-2.5 text-[11px] font-medium text-white shadow-xl">
           <Check className="h-3.5 w-3.5" /> {notice}
@@ -682,6 +720,7 @@ function PropertyCard({
   comparing,
   onCompare,
   onVerify,
+  onPromote,
   onFavorite,
   onOpen,
   onToggle,
@@ -693,13 +732,21 @@ function PropertyCard({
   comparing: boolean;
   onCompare: () => void;
   onVerify: () => void;
+  onPromote: () => void;
   onFavorite: () => void;
   onOpen: (view: "photos" | "3d") => void;
   onToggle: () => void;
   onDelete: () => void;
 }) {
+  const promoted = isListingPromoted(listing);
+
   return (
-    <article className="group overflow-hidden rounded-2xl border border-line bg-white shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-lg">
+    <article
+      className={cn(
+        "group overflow-hidden rounded-2xl border bg-white shadow-sm transition duration-200 hover:-translate-y-0.5 hover:shadow-lg",
+        promoted ? "border-amber-300 ring-1 ring-amber-200/70" : "border-line"
+      )}
+    >
       <div className="relative aspect-[4/3] overflow-hidden bg-paper-deep">
         <button onClick={() => onOpen("photos")} className="h-full w-full" aria-label={`Open ${listing.title}`}>
           {listing.photos.length ? (
@@ -719,6 +766,11 @@ function PropertyCard({
           <button onClick={() => onOpen("3d")} className="absolute bottom-2.5 left-2.5 flex items-center gap-1.5 rounded-full border border-white/50 bg-ink/75 px-2.5 py-1.5 font-mono text-[9px] uppercase tracking-wide text-white backdrop-blur transition hover:bg-ink">
             <Box className="h-3 w-3" /> View in 3D
           </button>
+        )}
+        {promoted && listing.published && (
+          <span className="absolute left-2.5 top-2.5 inline-flex items-center gap-1 rounded-full bg-amber-400 px-2.5 py-0.5 font-mono text-[8.5px] font-bold uppercase tracking-wide text-stone-950 shadow-sm">
+            <Crown className="h-2.5 w-2.5" /> Promoted
+          </span>
         )}
         {!listing.published && <span className="absolute left-2.5 top-2.5 rounded-full bg-white/90 px-2 py-1 font-mono text-[8px] uppercase text-ink-soft">Unpublished</span>}
       </div>
@@ -752,11 +804,26 @@ function PropertyCard({
           </span>
         </div>
         {managing && (
-          <div className="mt-3 flex gap-1.5 border-t border-line-soft pt-2.5">
-            <button onClick={onToggle} className="flex-1 rounded-lg border border-line py-1.5 text-[10px] font-medium text-ink-soft hover:bg-paper">{listing.published ? "Unpublish" : "Publish"}</button>
-            <button onClick={() => onOpen("3d")} className="flex-1 rounded-lg border border-line py-1.5 text-[10px] font-medium text-ink-soft hover:bg-paper">Inspect 3D</button>
-            {listing.verification !== "verified" && <button onClick={onVerify} disabled={listing.verification === "pending"} className="rounded-lg border border-line px-2 text-[9px] text-ink-soft disabled:opacity-50">{listing.verification === "pending" ? "Pending" : "Verify"}</button>}
-            <button onClick={onDelete} className="rounded-lg border border-red-100 px-2 text-red-500 hover:bg-red-50" aria-label="Delete listing"><Trash2 className="h-3.5 w-3.5" /></button>
+          <div className="mt-3 space-y-1.5 border-t border-line-soft pt-2.5">
+            <button
+              type="button"
+              onClick={onPromote}
+              className={cn(
+                "flex w-full items-center justify-center gap-1.5 rounded-lg border py-1.5 text-[10.5px] font-semibold transition",
+                promoted
+                  ? "border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100"
+                  : "border-accent/40 bg-accent/10 text-accent hover:bg-accent/15"
+              )}
+            >
+              <Crown className="h-3 w-3" />
+              {promoted ? "Active Search Boost (Extend)" : "Promote in Search & Map (₹499+)"}
+            </button>
+            <div className="flex gap-1.5">
+              <button onClick={onToggle} className="flex-1 rounded-lg border border-line py-1.5 text-[10px] font-medium text-ink-soft hover:bg-paper">{listing.published ? "Unpublish" : "Publish"}</button>
+              <button onClick={() => onOpen("3d")} className="flex-1 rounded-lg border border-line py-1.5 text-[10px] font-medium text-ink-soft hover:bg-paper">Inspect 3D</button>
+              {listing.verification !== "verified" && <button onClick={onVerify} disabled={listing.verification === "pending"} className="rounded-lg border border-line px-2 text-[9px] text-ink-soft disabled:opacity-50">{listing.verification === "pending" ? "Pending" : "Verify"}</button>}
+              <button onClick={onDelete} className="rounded-lg border border-red-100 px-2 text-red-500 hover:bg-red-50" aria-label="Delete listing"><Trash2 className="h-3.5 w-3.5" /></button>
+            </div>
           </div>
         )}
       </div>
@@ -779,11 +846,13 @@ function RequestsPanel({
     <div className="mx-auto max-w-5xl px-3 py-6 sm:px-5">
       <p className="micro text-accent">Local request manager</p>
       <h1 className="mt-1 font-serif text-[36px] text-ink">Booking & viewing requests</h1>
-      <p className="mt-1 text-[12px] text-ink-soft">Review requests created on this device. Approving changes the local status; it does not send email or take payment.</p>
+      <p className="mt-1 text-[12px] text-ink-soft">Review single and bulk itinerary reservations synced on this device.</p>
       {requests.length ? (
         <div className="mt-5 space-y-3">
           {requests.map((request) => {
             const listing = listings.find((item) => item.id === request.propertyId);
+            const paidOnline = request.paidOnline ?? request.platformFee ?? 49;
+            const dueAtHotel = request.payAtHotel ?? (request.paymentMode === "full_online" ? 0 : request.total);
             return (
               <article key={request.id} className="rounded-2xl border border-line bg-white p-4 shadow-sm">
                 <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
@@ -791,6 +860,11 @@ function RequestsPanel({
                     <div className="flex flex-wrap items-center gap-2">
                       <span className={cn("rounded-full px-2 py-0.5 font-mono text-[8px] uppercase tracking-wide", request.status === "approved" ? "bg-green-50 text-green-700" : request.status === "declined" ? "bg-red-50 text-red-600" : "bg-amber-50 text-amber-700")}>{request.status}</span>
                       <span className="font-mono text-[8.5px] uppercase tracking-wide text-ink-faint">{request.kind} · {request.id}</span>
+                      {request.paymentMode === "full_online" && (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[8px] font-bold uppercase text-emerald-800">
+                          100% Paid Online
+                        </span>
+                      )}
                       {request.fastTrackVerified && (
                         <span className="flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2 py-0.5 font-mono text-[8.5px] font-semibold uppercase tracking-wide text-emerald-700">
                           <ShieldCheck className="h-3 w-3 text-emerald-600" /> ⚡ 10-Sec Fast-Track Check-In
@@ -805,19 +879,30 @@ function RequestsPanel({
                       {listing && <span>{listing.location}</span>}
                     </div>
 
-                    {/* Financial details & platform fee breakdown */}
+                    {/* Financial details & online/hotel breakdown */}
                     <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px]">
-                      {request.platformFee !== undefined && request.platformFee > 0 && (
-                        <span className="flex items-center gap-1 font-medium text-accent">
-                          <Sparkles className="h-3 w-3" /> Platform Fee: ₹{request.platformFee} {request.paymentUtr ? `(Paid · UTR: ${request.paymentUtr})` : "(Paid via UPI)"}
-                        </span>
-                      )}
-                      {request.total > 0 && (
-                        <span className="font-semibold text-ink">
-                          Pay at Hotel: ₹{(request.payAtHotel ?? request.total).toLocaleString()}
-                        </span>
-                      )}
+                      <span className="flex items-center gap-1 font-medium text-accent">
+                        <Sparkles className="h-3 w-3" /> Paid Online: ₹{paidOnline.toLocaleString()}{" "}
+                        {request.razorpayPaymentId
+                          ? `(Razorpay: ${request.razorpayPaymentId})`
+                          : request.paymentUtr
+                          ? `(UTR: ${request.paymentUtr})`
+                          : ""}
+                      </span>
+                      <span className="font-semibold text-ink">
+                        Pay at Hotel: {dueAtHotel > 0 ? `₹${dueAtHotel.toLocaleString()}` : "₹0 (Paid in Full)"}
+                      </span>
                     </div>
+
+                    {request.bundleItems && request.bundleItems.length > 0 && (
+                      <div className="mt-2.5 flex flex-wrap gap-1.5">
+                        {request.bundleItems.map((b) => (
+                          <span key={b.dayNumber} className="rounded-md border border-line bg-paper px-2 py-0.5 font-mono text-[9px] text-ink-soft">
+                            Day {b.dayNumber}: {b.propertyName} (₹{b.pricePerNight.toLocaleString()})
+                          </span>
+                        ))}
+                      </div>
+                    )}
 
                     {/* Fast-Track ID Preview Button for receptionists */}
                     {(request.idPhotoUrl || request.selfieUrl) && (
