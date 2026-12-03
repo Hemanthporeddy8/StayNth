@@ -15,5 +15,8 @@
       "database_name": "staynth-db",
       "database_id": "15080a7b-3b43-497e-86ba-12f1dc684870"
     }
-  ]
+  ],
+  "triggers": {
+    "crons": ["30 12 * * 5"]
+  }
 }

@@ -246,6 +246,19 @@ async function ensureTables(db: D1Database) {
       }
     }
 
+    await db.prepare(
+      `CREATE TABLE IF NOT EXISTS offers (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        target_city TEXT,
+        target_url TEXT DEFAULT '/',
+        kind TEXT DEFAULT 'manual',
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL
+      )`
+    ).run();
+
     // High-performance database indexes: guarantees < 0.1ms queries as data grows
     const indexes = [
       "CREATE INDEX IF NOT EXISTS idx_properties_feed ON properties(published, featured, created_at)",
@@ -255,6 +268,7 @@ async function ensureTables(db: D1Database) {
       "CREATE INDEX IF NOT EXISTS idx_support_thread ON support_messages(thread_id, created_at)",
       "CREATE INDEX IF NOT EXISTS idx_support_status ON support_messages(status, created_at)",
       "CREATE INDEX IF NOT EXISTS idx_promotions_prop ON promotions(property_id, expires_at)",
+      "CREATE INDEX IF NOT EXISTS idx_offers_created ON offers(created_at, expires_at)",
     ];
     for (const sql of indexes) {
       try {
@@ -744,6 +758,24 @@ export default {
             .bind(expires, body.planId || "boost_7d", body.city || "", body.propertyId)
             .run();
 
+          // Situational trigger: automatically queue a 24h offer alert for this promoted city
+          try {
+            const offerId = `offer_${crypto.randomUUID().slice(0, 12)}`;
+            const promoCity = String(body.city || "").trim();
+            const offerTitle = promoCity ? `Featured Stay in ${promoCity}` : "New Featured Stay on StayNth";
+            const offerBody = `${body.propertyTitle || "Verified homestay"} is now trending — walk inside in 3D & book now!`;
+            const offerExpires = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+            const targetUrl = body.propertyId ? `/#property=${encodeURIComponent(body.propertyId)}` : "/";
+            await env.DB.prepare(
+              `INSERT INTO offers (id, title, body, target_city, target_url, kind, created_at, expires_at)
+               VALUES (?, ?, ?, ?, ?, 'auto_promo', ?, ?)`
+            )
+              .bind(offerId, offerTitle, offerBody, promoCity, targetUrl, startsAt, offerExpires)
+              .run();
+          } catch {
+            // Do not fail promotion payment if offer insert fails
+          }
+
           return json({ success: true, id, expiresAt: expires });
         }
 
@@ -1140,6 +1172,136 @@ export default {
           return json({ success: true });
         }
 
+        // --- ZERO-FIREBASE OFFER & TRAVEL ALERT ENDPOINTS ---
+
+        // GET /api/offers/latest?city=... (Edge-cached for 5 mins so millions of APK polls stay free)
+        if (url.pathname === "/api/offers/latest" && request.method === "GET") {
+          const city = (url.searchParams.get("city") || "").trim();
+          const nowIso = new Date().toISOString();
+          let row: any = null;
+
+          if (city) {
+            row = await env.DB.prepare(
+              `SELECT * FROM offers
+               WHERE expires_at > ?
+                 AND (target_city IS NULL OR target_city = '' OR LOWER(target_city) = LOWER(?))
+               ORDER BY CASE WHEN LOWER(COALESCE(target_city, '')) = LOWER(?) THEN 0 ELSE 1 END, created_at DESC
+               LIMIT 1`
+            )
+              .bind(nowIso, city, city)
+              .first();
+          } else {
+            row = await env.DB.prepare(
+              `SELECT * FROM offers
+               WHERE expires_at > ?
+                 AND (target_city IS NULL OR target_city = '')
+               ORDER BY created_at DESC
+               LIMIT 1`
+            )
+              .bind(nowIso)
+              .first();
+          }
+
+          return json(
+            {
+              offer: row
+                ? {
+                    id: row.id,
+                    title: row.title,
+                    body: row.body,
+                    targetCity: row.target_city || "",
+                    targetUrl: row.target_url || "/",
+                    kind: row.kind || "manual",
+                    createdAt: row.created_at,
+                    expiresAt: row.expires_at,
+                  }
+                : null,
+            },
+            200,
+            { "Cache-Control": "public, max-age=300" }
+          );
+        }
+
+        // GET /api/offers (Admin list of sent & active offers)
+        if (url.pathname === "/api/offers" && request.method === "GET") {
+          const currentUser = await getUserFromRequest(request, env.DB);
+          if (!currentUser || (currentUser.role !== "founder" && currentUser.role !== "co_admin")) {
+            return json({ error: "Forbidden: Admin access required" }, 403);
+          }
+
+          const { results } = await env.DB.prepare(
+            "SELECT * FROM offers ORDER BY created_at DESC LIMIT 30"
+          ).all();
+
+          return json({
+            offers: (results || []).map((r: any) => ({
+              id: r.id,
+              title: r.title,
+              body: r.body,
+              targetCity: r.target_city || "",
+              targetUrl: r.target_url || "/",
+              kind: r.kind || "manual",
+              createdAt: r.created_at,
+              expiresAt: r.expires_at,
+            })),
+          });
+        }
+
+        // POST /api/offers (Admin broadcast alert)
+        if (url.pathname === "/api/offers" && request.method === "POST") {
+          const currentUser = await getUserFromRequest(request, env.DB);
+          if (!currentUser || (currentUser.role !== "founder" && currentUser.role !== "co_admin")) {
+            return json({ error: "Forbidden: Admin access required" }, 403);
+          }
+
+          const body = (await request.json()) as any;
+          const title = String(body.title || "").trim().slice(0, 120);
+          const message = String(body.body || "").trim().slice(0, 240);
+          if (!title || !message) {
+            return json({ error: "Both title and body are required." }, 400);
+          }
+
+          const targetCity = String(body.targetCity || "").trim().slice(0, 60);
+          const rawUrl = String(body.targetUrl || "/").trim();
+          const targetUrl = rawUrl.startsWith("/") || rawUrl.startsWith("https://") ? rawUrl : "/";
+          const hours = Math.min(720, Math.max(1, Number(body.expiresHours) || 24));
+          const now = Date.now();
+          const createdAt = new Date(now).toISOString();
+          const expiresAt = new Date(now + hours * 60 * 60 * 1000).toISOString();
+          const id = `offer_${crypto.randomUUID().slice(0, 12)}`;
+
+          await env.DB.prepare(
+            `INSERT INTO offers (id, title, body, target_city, target_url, kind, created_at, expires_at)
+             VALUES (?, ?, ?, ?, ?, 'manual', ?, ?)`
+          )
+            .bind(id, title, message, targetCity, targetUrl, createdAt, expiresAt)
+            .run();
+
+          return json(
+            {
+              success: true,
+              offer: { id, title, body: message, targetCity, targetUrl, kind: "manual", createdAt, expiresAt },
+            },
+            201
+          );
+        }
+
+        // DELETE /api/offers/:id (Admin remove offer)
+        if (url.pathname.startsWith("/api/offers/") && request.method === "DELETE") {
+          const currentUser = await getUserFromRequest(request, env.DB);
+          if (!currentUser || (currentUser.role !== "founder" && currentUser.role !== "co_admin")) {
+            return json({ error: "Forbidden: Admin access required" }, 403);
+          }
+
+          const offerId = decodeURIComponent(url.pathname.slice("/api/offers/".length)).trim();
+          if (!offerId) {
+            return json({ error: "Offer ID required" }, 400);
+          }
+
+          await env.DB.prepare("DELETE FROM offers WHERE id = ?").bind(offerId).run();
+          return json({ success: true });
+        }
+
         return json({ error: "Endpoint not found" }, 404);
       } catch (err: any) {
         return json({ error: err.message || "Database error" }, 500);
@@ -1157,5 +1319,26 @@ export default {
     }
 
     return new Response("Not found", { status: 404 });
+  },
+
+  async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
+    await ensureTables(env.DB);
+    const now = Date.now();
+    const id = `offer_fri_${now}`;
+    const createdAt = new Date(now).toISOString();
+    const expiresAt = new Date(now + 36 * 60 * 60 * 1000).toISOString();
+
+    await env.DB.prepare(
+      `INSERT INTO offers (id, title, body, target_city, target_url, kind, created_at, expires_at)
+       VALUES (?, ?, ?, '', '/', 'cron', ?, ?)`
+    )
+      .bind(
+        id,
+        "Weekend Getaway Deals on StayNth",
+        "Walk inside verified 3D homestays across India & book direct with zero hidden fees!",
+        createdAt,
+        expiresAt
+      )
+      .run();
   },
 };

@@ -2,6 +2,7 @@ package in.staynth.app;
 
 import android.Manifest;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -10,6 +11,7 @@ import android.os.Environment;
 import android.provider.MediaStore;
 import android.view.View;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
@@ -28,12 +30,18 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
 
 import java.io.File;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends AppCompatActivity {
 
@@ -49,6 +57,7 @@ public class MainActivity extends AppCompatActivity {
 
     private ActivityResultLauncher<Intent> fileChooserLauncher;
     private ActivityResultLauncher<String> cameraPermissionLauncher;
+    private ActivityResultLauncher<String> notificationPermissionLauncher;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -59,11 +68,27 @@ public class MainActivity extends AppCompatActivity {
         setupActivityLaunchers();
         setupBackNavigation();
         configureWebView();
+        setupOfferNotifications();
 
         if (savedInstanceState == null) {
-            loadApp();
+            loadAppWithIntent(getIntent());
         } else {
             webView.restoreState(savedInstanceState);
+            String deepLink = getIntent() != null ? getIntent().getStringExtra(OfferCheckWorker.EXTRA_TARGET_URL) : null;
+            if (deepLink != null && !deepLink.isEmpty()) {
+                webView.loadUrl(deepLink);
+            }
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String deepLink = intent != null ? intent.getStringExtra(OfferCheckWorker.EXTRA_TARGET_URL) : null;
+        if (deepLink != null && !deepLink.isEmpty() && webView != null) {
+            offlineContainer.setVisibility(View.GONE);
+            webView.loadUrl(deepLink);
         }
     }
 
@@ -128,6 +153,15 @@ public class MainActivity extends AppCompatActivity {
                 }
             }
         );
+
+        notificationPermissionLauncher = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(),
+            isGranted -> {
+                if (isGranted) {
+                    scheduleOfferWorker();
+                }
+            }
+        );
     }
 
     private void configureWebView() {
@@ -146,6 +180,8 @@ public class MainActivity extends AppCompatActivity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+
+        webView.addJavascriptInterface(new StayNthBridge(), "StayNthBridge");
 
         // Cookies
         CookieManager.getInstance().setAcceptCookie(true);
@@ -262,6 +298,72 @@ public class MainActivity extends AppCompatActivity {
     private void loadApp() {
         offlineContainer.setVisibility(View.GONE);
         webView.loadUrl(STAYNTH_URL);
+    }
+
+    private void loadAppWithIntent(Intent intent) {
+        offlineContainer.setVisibility(View.GONE);
+        String deepLink = intent != null ? intent.getStringExtra(OfferCheckWorker.EXTRA_TARGET_URL) : null;
+        if (deepLink != null && !deepLink.isEmpty()) {
+            webView.loadUrl(deepLink);
+        } else {
+            webView.loadUrl(STAYNTH_URL);
+        }
+    }
+
+    private void setupOfferNotifications() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED) {
+                scheduleOfferWorker();
+            } else {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        } else {
+            scheduleOfferWorker();
+        }
+    }
+
+    private void scheduleOfferWorker() {
+        Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build();
+
+        PeriodicWorkRequest offerWork = new PeriodicWorkRequest.Builder(
+                OfferCheckWorker.class,
+                15,
+                TimeUnit.MINUTES
+        )
+                .setConstraints(constraints)
+                .build();
+
+        WorkManager.getInstance(getApplicationContext()).enqueueUniquePeriodicWork(
+                "StayNthOffersSync",
+                ExistingPeriodicWorkPolicy.KEEP,
+                offerWork
+        );
+    }
+
+    public class StayNthBridge {
+        @JavascriptInterface
+        public void setPreferredCity(String city) {
+            if (city == null) return;
+            String cleaned = city.trim();
+            if (cleaned.length() < 2 || cleaned.length() > 48) return;
+            SharedPreferences prefs = getApplicationContext()
+                    .getSharedPreferences(OfferCheckWorker.PREFS_NAME, MODE_PRIVATE);
+            prefs.edit().putString(OfferCheckWorker.KEY_PREFERRED_CITY, cleaned).apply();
+        }
+
+        @JavascriptInterface
+        public void triggerLocalOfferPreview(String title, String body) {
+            OfferCheckWorker.showOfferNotification(
+                    getApplicationContext(),
+                    title != null && !title.isEmpty() ? title : "StayNth Travel Deal",
+                    body != null && !body.isEmpty() ? body : "Verified 3D homestays ready to explore!",
+                    "/",
+                    (int) (System.currentTimeMillis() & 0xfffffff)
+            );
+        }
     }
 
     @Override

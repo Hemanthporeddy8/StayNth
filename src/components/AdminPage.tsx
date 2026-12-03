@@ -31,6 +31,10 @@ import {
   Send,
   Download,
   Crown,
+  Bell,
+  Sparkles,
+  Clock,
+  MapPin,
 } from "lucide-react";
 import {
   loadReplicaOrders,
@@ -108,7 +112,7 @@ export function AdminPage({
   const [totpError, setTotpError] = useState(false);
 
   // Admin Console Active Tab
-  const [activeTab, setActiveTab] = useState<"drafting" | "flags" | "bookings" | "team" | "expeditions" | "support" | "android">("drafting");
+  const [activeTab, setActiveTab] = useState<"drafting" | "flags" | "bookings" | "team" | "expeditions" | "support" | "android" | "offers">("drafting");
   const [orders, setOrders] = useState<ReplicaOrder[]>(loadReplicaOrders);
   const [requests, setRequests] = useState<PropertyRequest[]>(loadRequests);
   const [listings] = useState<PropertyListing[]>(loadListings);
@@ -241,6 +245,110 @@ export function AdminPage({
       fetchTeam();
     }
   }, [activeTab, authStep]);
+
+  // Zero-Firebase Offer Alerts state & handlers
+  const [offers, setOffers] = useState<
+    {
+      id: string;
+      title: string;
+      body: string;
+      targetCity: string;
+      targetUrl: string;
+      kind: string;
+      createdAt: string;
+      expiresAt: string;
+    }[]
+  >([]);
+  const [offersLoading, setOffersLoading] = useState(false);
+  const [offerSending, setOfferSending] = useState(false);
+  const [offerTitle, setOfferTitle] = useState("");
+  const [offerBody, setOfferBody] = useState("");
+  const [offerCity, setOfferCity] = useState("");
+  const [offerTargetUrl, setOfferTargetUrl] = useState("/");
+  const [offerExpiryHours, setOfferExpiryHours] = useState(24);
+
+  const fetchOffers = async () => {
+    if (authStep !== "authenticated") return;
+    setOffersLoading(true);
+    try {
+      const token = getStoredToken();
+      const res = await fetch("/api/offers", {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: "include",
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setOffers(data.offers || []);
+      }
+    } catch {
+      // ignore offline
+    } finally {
+      setOffersLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === "offers" && authStep === "authenticated") {
+      fetchOffers();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab, authStep]);
+
+  const handlePublishOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!offerTitle.trim() || !offerBody.trim()) return;
+    setOfferSending(true);
+    try {
+      const token = getStoredToken();
+      const res = await fetch("/api/offers", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          title: offerTitle.trim(),
+          body: offerBody.trim(),
+          targetCity: offerCity.trim(),
+          targetUrl: offerTargetUrl.trim() || "/",
+          expiresHours: offerExpiryHours,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data.offer) {
+        setOffers((prev) => [data.offer, ...prev]);
+        setOfferTitle("");
+        setOfferBody("");
+        setOfferCity("");
+        setOfferTargetUrl("/");
+        showToast("Offer alert queued for Android lock-screen delivery!");
+      } else {
+        showToast(data.error || "Could not publish offer alert");
+      }
+    } catch {
+      showToast("Network error publishing offer");
+    } finally {
+      setOfferSending(false);
+    }
+  };
+
+  const handleDeleteOffer = async (id: string) => {
+    try {
+      const token = getStoredToken();
+      const res = await fetch(`/api/offers/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: "include",
+      });
+      if (res.ok) {
+        setOffers((prev) => prev.filter((o) => o.id !== id));
+        showToast("Offer removed");
+      }
+    } catch {
+      showToast("Could not remove offer");
+    }
+  };
 
   // Support Desk handlers
   const refreshSupportThreads = async () => {
@@ -902,6 +1010,18 @@ export function AdminPage({
                 )}
               >
                 <Smartphone className="h-3.5 w-3.5 text-accent" /> Android & Play Store
+              </button>
+
+              <button
+                onClick={() => setActiveTab("offers")}
+                className={cn(
+                  "flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-[11.5px] font-medium transition",
+                  activeTab === "offers"
+                    ? "bg-ink text-white"
+                    : "text-ink-soft hover:bg-paper hover:text-ink"
+                )}
+              >
+                <Bell className="h-3.5 w-3.5 text-accent" /> Offer Alerts
               </button>
             </div>
 
@@ -2020,6 +2140,272 @@ export function AdminPage({
                     <li>Add release notes: <em>"StayNth initial launch — 2D/3D floor plan generator and homestay marketplace."</em></li>
                     <li>Review and rollout to Google Play Store!</li>
                   </ol>
+                </div>
+              </div>
+            )}
+
+            {/* TAB: ZERO-FIREBASE OFFER ALERTS */}
+            {activeTab === "offers" && (
+              <div className="space-y-6">
+                <div className="rounded-2xl border border-line bg-white p-5 sm:p-6 shadow-sm">
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-line pb-4 mb-5">
+                    <div>
+                      <h2 className="font-serif text-[20px] font-bold text-ink flex items-center gap-2">
+                        <Bell className="h-5 w-5 text-accent" /> Offer Alerts & Travel Deals (Zero Firebase)
+                      </h2>
+                      <p className="text-[12px] text-ink-soft mt-1">
+                        Delivered directly to Android lock screens via native{" "}
+                        <code className="font-mono text-[11px] text-ink">WorkManager</code> + Cloudflare Edge-cached{" "}
+                        <code className="font-mono text-[11px] text-ink">/api/offers/latest</code>. ₹0 push cost.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      {(window as unknown as { StayNthBridge?: { triggerLocalOfferPreview?: (t: string, b: string) => void } })
+                        .StayNthBridge?.triggerLocalOfferPreview && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            (window as unknown as {
+                              StayNthBridge?: { triggerLocalOfferPreview?: (t: string, b: string) => void };
+                            }).StayNthBridge?.triggerLocalOfferPreview?.(
+                              offerTitle || "StayNth Offer Preview",
+                              offerBody || "Walk inside 3D homestays across India & book direct!"
+                            );
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-paper px-3 py-1.5 text-[11px] font-medium text-ink hover:bg-paper-deep"
+                        >
+                          <Smartphone className="h-3.5 w-3.5 text-accent" /> Test on This Phone
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={fetchOffers}
+                        disabled={offersLoading}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-paper px-3 py-1.5 text-[11px] font-medium text-ink hover:bg-paper-deep"
+                      >
+                        <RefreshCw className={cn("h-3.5 w-3.5", offersLoading && "animate-spin")} /> Refresh
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-5 gap-6">
+                    {/* Left: Send Manual Offer Form */}
+                    <form onSubmit={handlePublishOffer} className="lg:col-span-3 space-y-4">
+                      <div>
+                        <span className="block font-mono text-[10px] uppercase tracking-wider text-ink-faint mb-2">
+                          Quick Templates
+                        </span>
+                        <div className="flex flex-wrap gap-2">
+                          {[
+                            {
+                              label: "Weekend Escape",
+                              title: "Weekend Getaways Starting ₹799",
+                              body: "Book verified cottages & villas in 3D before Friday midnight!",
+                              city: "",
+                            },
+                            {
+                              label: "Goa Drops",
+                              title: "Goa Homestay Flash Drop",
+                              body: "Walk inside beach cottages in 3D & reserve direct with host.",
+                              city: "Goa",
+                            },
+                            {
+                              label: "Hills Chill",
+                              title: "Cool Coorg & Manali Stays",
+                              body: "Fresh estate homes open for weekend bookings — zero middleman fee.",
+                              city: "Coorg",
+                            },
+                          ].map((tpl) => (
+                            <button
+                              key={tpl.label}
+                              type="button"
+                              onClick={() => {
+                                setOfferTitle(tpl.title);
+                                setOfferBody(tpl.body);
+                                setOfferCity(tpl.city);
+                              }}
+                              className="rounded-lg border border-line bg-paper px-2.5 py-1 text-[11px] font-medium text-ink-soft hover:border-ink hover:text-ink transition"
+                            >
+                              + {tpl.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="block text-[11.5px] font-medium text-ink mb-1">
+                          Notification Headline
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          maxLength={120}
+                          value={offerTitle}
+                          onChange={(e) => setOfferTitle(e.target.value)}
+                          placeholder="e.g. Weekend Beach Villa Deals in Goa"
+                          className="h-9 w-full rounded-xl border border-line bg-paper px-3 text-[12px] text-ink outline-none focus:border-ink"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11.5px] font-medium text-ink mb-1">
+                          Notification Message
+                        </label>
+                        <textarea
+                          rows={3}
+                          required
+                          maxLength={240}
+                          value={offerBody}
+                          onChange={(e) => setOfferBody(e.target.value)}
+                          placeholder="e.g. Walk inside verified 3D rooms first, pay directly to the host with zero hidden fees."
+                          className="w-full rounded-xl border border-line bg-paper p-3 text-[12px] text-ink outline-none focus:border-ink"
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div>
+                          <label className="block text-[11px] font-medium text-ink-soft mb-1">
+                            Target City (optional)
+                          </label>
+                          <input
+                            type="text"
+                            maxLength={60}
+                            value={offerCity}
+                            onChange={(e) => setOfferCity(e.target.value)}
+                            placeholder="Blank = All India"
+                            className="h-9 w-full rounded-xl border border-line bg-paper px-3 text-[12px] text-ink outline-none focus:border-ink"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-ink-soft mb-1">
+                            Open Path on Tap
+                          </label>
+                          <input
+                            type="text"
+                            value={offerTargetUrl}
+                            onChange={(e) => setOfferTargetUrl(e.target.value)}
+                            placeholder="/"
+                            className="h-9 w-full rounded-xl border border-line bg-paper px-3 font-mono text-[11px] text-ink outline-none focus:border-ink"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-medium text-ink-soft mb-1">
+                            Expires After
+                          </label>
+                          <select
+                            value={offerExpiryHours}
+                            onChange={(e) => setOfferExpiryHours(Number(e.target.value))}
+                            className="h-9 w-full rounded-xl border border-line bg-paper px-2.5 text-[12px] text-ink outline-none focus:border-ink"
+                          >
+                            <option value={6}>6 hours (Flash)</option>
+                            <option value={24}>24 hours (Daily)</option>
+                            <option value={72}>3 days (Weekend)</option>
+                            <option value={168}>7 days</option>
+                          </select>
+                        </div>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={offerSending}
+                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-ink px-5 py-2.5 text-[12px] font-semibold text-white shadow-sm hover:bg-ink/90 disabled:opacity-60 transition"
+                      >
+                        <Send className="h-3.5 w-3.5 text-accent" />
+                        {offerSending ? "Publishing Offer..." : "Broadcast Offer to Android Apps"}
+                      </button>
+                    </form>
+
+                    {/* Right: Situational Triggers + Active Offers */}
+                    <div className="lg:col-span-2 space-y-4">
+                      <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 p-4 space-y-2">
+                        <div className="flex items-center gap-2 text-[12px] font-bold text-emerald-900">
+                          <Sparkles className="h-4 w-4 text-emerald-700" />
+                          Automatic Situational Triggers (Active)
+                        </div>
+                        <ul className="space-y-1.5 text-[11px] text-emerald-950/85 leading-relaxed">
+                          <li>
+                            <strong>• Friday 6:00 PM IST Cron:</strong> Worker automatically creates a weekend travel alert every Friday.
+                          </li>
+                          <li>
+                            <strong>• Host City Boost Alert:</strong> Whenever a host promotes a property, users who searched that city get a targeted offer automatically.
+                          </li>
+                          <li>
+                            <strong>• City Memory on Device:</strong> Searching a city in StayNth updates <code className="font-mono text-[10px]">StayNthBridge</code> locally without tracking accounts.
+                          </li>
+                        </ul>
+                      </div>
+
+                      <div className="rounded-xl border border-line bg-paper/50 p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <span className="font-mono text-[10px] font-semibold uppercase tracking-wider text-ink-soft">
+                            Recent & Active Offers ({offers.length})
+                          </span>
+                        </div>
+
+                        {offers.length === 0 ? (
+                          <p className="text-[11.5px] text-ink-faint italic py-4 text-center">
+                            No offers queued yet. Publish your first deal on the left!
+                          </p>
+                        ) : (
+                          <div className="max-h-80 space-y-2.5 overflow-y-auto pr-1">
+                            {offers.map((offer) => {
+                              const expired = new Date(offer.expiresAt).getTime() <= Date.now();
+                              return (
+                                <div
+                                  key={offer.id}
+                                  className={cn(
+                                    "rounded-xl border bg-white p-3 space-y-1.5",
+                                    expired ? "border-line/60 opacity-60" : "border-line"
+                                  )}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5 mb-0.5">
+                                        <span className="rounded bg-paper-deep px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase text-ink-soft">
+                                          {offer.kind === "cron"
+                                            ? "Friday Cron"
+                                            : offer.kind === "auto_promo"
+                                            ? "Auto Promo"
+                                            : "Manual"}
+                                        </span>
+                                        <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 font-mono text-[9px] text-amber-800">
+                                          <MapPin className="h-2.5 w-2.5" /> {offer.targetCity || "All India"}
+                                        </span>
+                                        {expired && (
+                                          <span className="rounded bg-rose-50 px-1.5 py-0.5 font-mono text-[9px] text-rose-700">
+                                            Expired
+                                          </span>
+                                        )}
+                                      </div>
+                                      <h4 className="text-[12px] font-semibold text-ink truncate">
+                                        {offer.title}
+                                      </h4>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteOffer(offer.id)}
+                                      title="Delete offer"
+                                      className="rounded-lg p-1 text-ink-faint hover:bg-rose-50 hover:text-rose-600 transition shrink-0"
+                                    >
+                                      <Trash2 className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                  <p className="text-[11px] text-ink-soft leading-snug">{offer.body}</p>
+                                  <div className="flex items-center justify-between text-[9.5px] font-mono text-ink-faint pt-1">
+                                    <span className="inline-flex items-center gap-1">
+                                      <Clock className="h-2.5 w-2.5" />
+                                      Exp {new Date(offer.expiresAt).toLocaleString()}
+                                    </span>
+                                    <span>{offer.targetUrl}</span>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

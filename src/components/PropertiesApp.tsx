@@ -140,6 +140,22 @@ export function PropertiesApp({
     if (resumeListing) onResumed();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Share searched city with the Android APK's native WorkManager so users get relevant local deals
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (trimmed.length < 3 || trimmed.length > 48) return;
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem("staynth.last_city.v1", trimmed);
+        (window as unknown as { StayNthBridge?: { setPreferredCity?: (c: string) => void } })
+          .StayNthBridge?.setPreferredCity?.(trimmed);
+      } catch {
+        // ignore outside WebView or restricted storage
+      }
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [query]);
   const [selected, setSelected] = useState<{ id: string; view: "photos" | "3d" } | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [storageWarning, setStorageWarning] = useState(false);
