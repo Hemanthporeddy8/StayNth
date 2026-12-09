@@ -1308,6 +1308,55 @@ export default {
       }
     }
 
+    // Google Play Console Privacy Policy page (server-rendered HTML for instant crawler access)
+    if (url.pathname === "/privacy" && request.method === "GET") {
+      const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StayNth — Privacy Policy</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.65; color: #1c1917; background: #faf8f5; }
+    h1 { font-size: 28px; margin-bottom: 4px; }
+    h2 { font-size: 18px; margin-top: 28px; }
+    .meta { color: #78716c; font-size: 14px; margin-bottom: 24px; }
+    a { color: #b45309; }
+  </style>
+</head>
+<body>
+  <h1>StayNth Privacy Policy</h1>
+  <p class="meta">Last updated: December 9, 2026 &bull; App: StayNth (<code>in.staynth.app</code>)</p>
+  <p>StayNth (&ldquo;we&rdquo;, &ldquo;our&rdquo;, &ldquo;us&rdquo;) provides a 2D/3D floor-plan studio and verified homestay marketplace at <a href="https://staynth.staynthofficial.workers.dev/">staynth.staynthofficial.workers.dev</a> and through the StayNth Android app.</p>
+
+  <h2>1. Information We Collect</h2>
+  <ul>
+    <li><strong>Account Information:</strong> Name, email address, and encrypted password hash when you register or sign in.</li>
+    <li><strong>Bookings &amp; Listings:</strong> Property details, floor plans, booking dates, and payment reference IDs (e.g., Razorpay or UPI UTR) needed to fulfill reservations.</li>
+    <li><strong>Camera &amp; Photos (Optional):</strong> Only when you choose to upload a floor-plan sketch, property photo, or guest verification document.</li>
+    <li><strong>Notification Preferences:</strong> Preferred search city stored locally on your device to show relevant travel offers.</li>
+  </ul>
+
+  <h2>2. How We Use Information</h2>
+  <p>We use your data strictly to operate bookings, host listings, customer support, and optional offer notifications. We do <strong>not</strong> sell your personal data to third parties or run third-party ad trackers.</p>
+
+  <h2>3. Permissions Used in the Android App</h2>
+  <ul>
+    <li><strong>Internet &amp; Network State:</strong> To load StayNth stays, 3D tours, and bookings.</li>
+    <li><strong>Camera / Media Storage:</strong> Used only when you tap to upload a floor-plan sketch, property image, or verification photo.</li>
+    <li><strong>Notifications (<code>POST_NOTIFICATIONS</code>):</strong> Used to deliver optional travel deals and weekend stay alerts. You can disable notifications anytime in Android Settings.</li>
+  </ul>
+
+  <h2>4. Data Retention &amp; Deletion</h2>
+  <p>You may request deletion of your account and associated personal data at any time by contacting <a href="mailto:staynthofficial@gmail.com">staynthofficial@gmail.com</a>.</p>
+</body>
+</html>`;
+      return new Response(html, {
+        status: 200,
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=3600" },
+      });
+    }
+
     // Fallback to static assets with SPA routing support for /admin and client routes
     if (env.ASSETS) {
       const response = await env.ASSETS.fetch(request);
