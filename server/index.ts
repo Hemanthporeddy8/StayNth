@@ -259,6 +259,14 @@ async function ensureTables(db: D1Database) {
       )`
     ).run();
 
+    await db.prepare(
+      `CREATE TABLE IF NOT EXISTS app_settings (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`
+    ).run();
+
     // High-performance database indexes: guarantees < 0.1ms queries as data grows
     const indexes = [
       "CREATE INDEX IF NOT EXISTS idx_properties_feed ON properties(published, featured, created_at)",
@@ -1300,6 +1308,48 @@ export default {
 
           await env.DB.prepare("DELETE FROM offers WHERE id = ?").bind(offerId).run();
           return json({ success: true });
+        }
+
+        // --- MASTER FEATURE FLAGS (GLOBAL SYNC) ---
+
+        // GET /api/flags (Public, edge-cached 60s)
+        if (url.pathname === "/api/flags" && request.method === "GET") {
+          const row: any = await env.DB.prepare(
+            "SELECT value FROM app_settings WHERE key = 'feature_flags' LIMIT 1"
+          ).first();
+          let flags = null;
+          if (row?.value) {
+            try {
+              flags = JSON.parse(row.value);
+            } catch {
+              flags = null;
+            }
+          }
+          return json({ flags }, 200, { "Cache-Control": "public, max-age=60" });
+        }
+
+        // POST /api/flags (Founder / Co-Admin only)
+        if (url.pathname === "/api/flags" && request.method === "POST") {
+          const currentUser = await getUserFromRequest(request, env.DB);
+          if (!currentUser || (currentUser.role !== "founder" && currentUser.role !== "co_admin")) {
+            return json({ error: "Forbidden: Admin access required" }, 403);
+          }
+
+          const body = (await request.json()) as any;
+          if (!body?.flags || typeof body.flags !== "object") {
+            return json({ error: "flags object is required" }, 400);
+          }
+
+          const nowIso = new Date().toISOString();
+          await env.DB.prepare(
+            `INSERT INTO app_settings (key, value, updated_at)
+             VALUES ('feature_flags', ?, ?)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+          )
+            .bind(JSON.stringify(body.flags), nowIso)
+            .run();
+
+          return json({ success: true, flags: body.flags });
         }
 
         return json({ error: "Endpoint not found" }, 404);

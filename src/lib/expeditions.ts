@@ -1,3 +1,5 @@
+import { loadFeatureFlags } from "@/lib/featureFlags";
+
 export type BudgetTier = "backpacker" | "comfort" | "luxury";
 
 export interface ExpeditionStay {
@@ -631,14 +633,24 @@ export const SAMPLE_EXPEDITION: Expedition = {
 };
 
 export function loadLocalExpeditions(): Expedition[] {
+  const { showSampleData } = loadFeatureFlags();
   try {
     const raw = localStorage.getItem(EXPEDITIONS_STORAGE_KEY);
-    if (!raw) return [SAMPLE_EXPEDITION];
+    if (!raw) return showSampleData ? [SAMPLE_EXPEDITION] : [];
     const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return [SAMPLE_EXPEDITION];
-    return parsed.map((e: Expedition) => (e.id === SAMPLE_EXPEDITION.id && (!e.days[0]?.transit || !e.days[0]?.schedule) ? SAMPLE_EXPEDITION : e));
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      return showSampleData ? [SAMPLE_EXPEDITION] : [];
+    }
+    const filtered = showSampleData
+      ? parsed
+      : parsed.filter((e: Expedition) => e.id !== SAMPLE_EXPEDITION.id);
+    return filtered.map((e: Expedition) =>
+      e.id === SAMPLE_EXPEDITION.id && (!e.days[0]?.transit || !e.days[0]?.schedule)
+        ? SAMPLE_EXPEDITION
+        : e
+    );
   } catch {
-    return [SAMPLE_EXPEDITION];
+    return showSampleData ? [SAMPLE_EXPEDITION] : [];
   }
 }
 

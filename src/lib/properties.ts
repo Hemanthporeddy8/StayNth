@@ -1,6 +1,7 @@
 import type { Plan } from "@/types";
 import { generatePlan, uid } from "@/lib/plan";
 import { getStoredToken } from "@/lib/auth";
+import { loadFeatureFlags } from "@/lib/featureFlags";
 
 export type PropertyType =
   | "apartment"
@@ -542,21 +543,45 @@ export function addMyListingId(id: string) {
   }
 }
 
+const SEED_LISTING_IDS = new Set([
+  "prop-goa-courtyard",
+  "prop-blr-loft",
+  "prop-udaipur-haveli",
+  "prop-manali-cabin",
+  "prop-kochi-villa",
+  "prop-jaipur-duplex",
+]);
+
+export function applySampleFilter(listings: PropertyListing[], showSampleData: boolean): PropertyListing[] {
+  if (showSampleData) return listings;
+  return listings.filter((item) => !SEED_LISTING_IDS.has(item.id));
+}
+
 export function loadListings(): PropertyListing[] {
+  const { showSampleData } = loadFeatureFlags();
   try {
     const myIds = getMyListingIds();
     const raw = localStorage.getItem(LISTINGS_KEY);
-    if (!raw) return createSeedListings().map((item) => ({ ...item, mine: myIds.has(item.id) }));
+    if (!raw) {
+      return showSampleData
+        ? createSeedListings().map((item) => ({ ...item, mine: myIds.has(item.id) }))
+        : [];
+    }
     const data = JSON.parse(raw) as PropertyListing[];
     if (!Array.isArray(data) || !data.length || !data[0]?.plan?.rooms) {
-      return createSeedListings().map((item) => ({ ...item, mine: myIds.has(item.id) }));
+      return showSampleData
+        ? createSeedListings().map((item) => ({ ...item, mine: myIds.has(item.id) }))
+        : [];
+    }
+    if (!showSampleData) {
+      return applySampleFilter(data, false).map((item) => ({ ...item, mine: myIds.has(item.id) }));
     }
     const seeds = createSeedListings();
     const existing = new Set(data.map((item) => item.id));
     const merged = [...data, ...seeds.filter((item) => !existing.has(item.id))];
     return merged.map((item) => ({ ...item, mine: myIds.has(item.id) }));
   } catch {
-    return createSeedListings();
+    return showSampleData ? createSeedListings() : [];
   }
 }
 

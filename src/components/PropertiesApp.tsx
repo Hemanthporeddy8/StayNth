@@ -43,7 +43,7 @@ import { PropertyMap } from "@/components/PropertyMap";
 import { CompareDialog } from "@/components/CompareDialog";
 import { WorkspaceDialog, type WorkspaceProfile } from "@/components/WorkspaceDialog";
 import { RoadTripPlannerModal } from "@/components/RoadTripPlannerModal";
-import { loadFeatureFlags, type FeatureFlags } from "@/lib/featureFlags";
+import { loadFeatureFlags, fetchRemoteFeatureFlags, type FeatureFlags } from "@/lib/featureFlags";
 import { AuthModal } from "@/components/AuthModal";
 import { fetchCurrentUser, logoutUser, type User } from "@/lib/auth";
 import { StayNthIcon } from "@/components/StayNthLogo";
@@ -53,6 +53,7 @@ import {
   getListingsCacheAgeLabel,
   PROPERTY_TYPE_LABEL,
   loadListings,
+  applySampleFilter,
   loadRequests,
   saveListings,
   saveRequests,
@@ -162,7 +163,7 @@ export function PropertiesApp({
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
-  const [featureFlags] = useState<FeatureFlags>(loadFeatureFlags);
+  const [featureFlags, setFeatureFlags] = useState<FeatureFlags>(loadFeatureFlags);
   const [roadTripOpen, setRoadTripOpen] = useState(false);
   const [promotingListing, setPromotingListing] = useState<PropertyListing | null>(null);
   const [syncingCloud, setSyncingCloud] = useState(false);
@@ -179,20 +180,28 @@ export function PropertiesApp({
   const runCloudSync = useCallback(async (force = false) => {
     setSyncingCloud(true);
     try {
-      const [{ listings: remoteProperties }, remoteRequests] = await Promise.all([
+      const [{ listings: remoteProperties }, remoteRequests, remoteFlags] = await Promise.all([
         fetchRemoteListings(force),
         fetchRemoteRequests(force),
+        fetchRemoteFeatureFlags(),
       ]);
+
+      const activeFlags = remoteFlags || loadFeatureFlags();
+      if (remoteFlags) {
+        setFeatureFlags(remoteFlags);
+      }
 
       if (remoteProperties !== null) {
         if (remoteProperties.length > 0) {
-          setListings(remoteProperties);
-        } else {
+          setListings(applySampleFilter(remoteProperties, activeFlags.showSampleData));
+        } else if (activeFlags.showSampleData) {
           const seeds = loadListings();
           setListings(seeds);
           for (const item of seeds) {
             await saveRemoteListing(item);
           }
+        } else {
+          setListings([]);
         }
       }
 

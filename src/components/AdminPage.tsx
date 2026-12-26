@@ -49,7 +49,13 @@ import {
   type PropertyListing,
   type PromotionOrder,
 } from "@/lib/properties";
-import { loadFeatureFlags, saveFeatureFlags, type FeatureFlags } from "@/lib/featureFlags";
+import {
+  loadFeatureFlags,
+  saveFeatureFlags,
+  fetchRemoteFeatureFlags,
+  saveRemoteFeatureFlags,
+  type FeatureFlags,
+} from "@/lib/featureFlags";
 import {
   loadLocalExpeditions,
   saveLocalExpeditions,
@@ -237,6 +243,9 @@ export function AdminPage({
     });
     fetchRemotePromotions().then((p) => {
       if (p) setPromotions(p);
+    });
+    fetchRemoteFeatureFlags().then((f) => {
+      if (f) setFlags(f);
     });
   }, [authStep]);
 
@@ -613,11 +622,14 @@ export function AdminPage({
     showToast(`Order status updated to ${status}`);
   };
 
-  const toggleFlag = (key: keyof FeatureFlags) => {
+  const toggleFlag = async (key: keyof FeatureFlags) => {
     const next = { ...flags, [key]: !flags[key] };
     setFlags(next);
     saveFeatureFlags(next);
-    showToast(`${key} is now ${next[key] ? "ENABLED (LIVE)" : "DISABLED (HIDDEN)"}`);
+    const synced = await saveRemoteFeatureFlags(next, getStoredToken());
+    showToast(
+      `${key} is now ${next[key] ? "ENABLED (LIVE)" : "DISABLED (HIDDEN)"}${synced ? " — synced globally" : ""}`
+    );
   };
 
   const showToast = (msg: string) => {
@@ -1480,6 +1492,80 @@ export function AdminPage({
                         aria-label="Toggle Founder Expeditions"
                       >
                         {flags.founderExpeditions ? (
+                          <ToggleRight className="h-9 w-9 text-accent" />
+                        ) : (
+                          <ToggleLeft className="h-9 w-9 text-ink-faint" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Show Sample / Seed Data Switch */}
+                  <div className="rounded-xl border border-line bg-white p-5 shadow-xs transition hover:border-ink/20">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-[14px] font-semibold text-ink">
+                            Show Sample / Demo Seed Stays & Expeditions
+                          </h3>
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 font-mono text-[9px] font-bold uppercase",
+                              flags.showSampleData
+                                ? "bg-amber-100 text-amber-800"
+                                : "bg-green-100 text-green-800"
+                            )}
+                          >
+                            {flags.showSampleData ? "SAMPLES ON" : "REAL DATA ONLY"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">
+                          Toggle <strong>OFF</strong> before or after onboarding real hosts so only genuine host properties and expeditions appear across StayNth (hides all 6 demo seed stays and the sample expedition).
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => toggleFlag("showSampleData")}
+                        className="shrink-0 p-1 text-ink"
+                        aria-label="Toggle Sample Seed Data"
+                      >
+                        {flags.showSampleData ? (
+                          <ToggleRight className="h-9 w-9 text-accent" />
+                        ) : (
+                          <ToggleLeft className="h-9 w-9 text-ink-faint" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Verified by StayNth Trust Badge Program Switch */}
+                  <div className="rounded-xl border border-line bg-white p-5 shadow-xs transition hover:border-ink/20">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-[14px] font-semibold text-ink">
+                            &ldquo;Verified by StayNth&rdquo; Property Inspection Badge
+                          </h3>
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 font-mono text-[9px] font-bold uppercase",
+                              flags.verifiedBadgeProgram
+                                ? "bg-green-100 text-green-800"
+                                : "bg-neutral-100 text-neutral-600"
+                            )}
+                          >
+                            {flags.verifiedBadgeProgram ? "LIVE" : "OFF"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">
+                          Enables the physical site + 3D measurement + document sight-verification badge program for properties and real-estate listings.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => toggleFlag("verifiedBadgeProgram")}
+                        className="shrink-0 p-1 text-ink"
+                        aria-label="Toggle Verified by StayNth Program"
+                      >
+                        {flags.verifiedBadgeProgram ? (
                           <ToggleRight className="h-9 w-9 text-accent" />
                         ) : (
                           <ToggleLeft className="h-9 w-9 text-ink-faint" />
