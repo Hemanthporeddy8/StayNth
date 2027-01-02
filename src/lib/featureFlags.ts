@@ -5,17 +5,21 @@ export interface FeatureFlags {
   founderExpeditions: boolean;
   showSampleData: boolean;
   verifiedBadgeProgram: boolean;
+  freeHostAdCredits: boolean;
+  paidAdBudgetMode: boolean;
 }
 
 const FEATURE_FLAGS_KEY = "staynth.feature-flags.v1";
 
 const DEFAULT_FLAGS: FeatureFlags = {
-  roadTripPlanner: false, // OFF by default
+  roadTripPlanner: true, // Multi-stop trip planner & bulk hotel booking
   mobilitySponsors: true,
   fastTrackKyc: true,
   founderExpeditions: true, // LIVE by default for Founder Expeditions
   showSampleData: true, // Toggle OFF in Admin to hide all seed/sample listings & expeditions
   verifiedBadgeProgram: true, // Toggle ON/OFF for "Verified by StayNth" property verification
+  freeHostAdCredits: true, // Launch promo: hosts get a free 7-day City Boost credit
+  paidAdBudgetMode: false, // Toggle ON to enable host prepaid Ad Budget & daily spend caps
 };
 
 export function loadFeatureFlags(): FeatureFlags {

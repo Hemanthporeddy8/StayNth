@@ -8,6 +8,7 @@ import {
   type PropertyListing,
 } from "@/lib/properties";
 import { initiateStayNthPayment } from "@/lib/payments";
+import { loadFeatureFlags } from "@/lib/featureFlags";
 import { cn } from "@/utils/cn";
 
 export function PromoteListingModal({
@@ -25,19 +26,37 @@ export function PromoteListingModal({
   const [utr, setUtr] = useState("");
   const [upiHandle, setUpiHandle] = useState("staynth@upi");
   const [error, setError] = useState<string | null>(null);
+  const flags = loadFeatureFlags();
+  const freeCreditKey = `staynth.free_boost_claimed.${listing.id}`;
+  const hasClaimedFreeBoost = (() => {
+    try {
+      return localStorage.getItem(freeCreditKey) === "true";
+    } catch {
+      return false;
+    }
+  })();
+  const [customBudgetInr, setCustomBudgetInr] = useState(1000);
+  const [dailyCapInr, setDailyCapInr] = useState(150);
 
-  const finalizePromotion = async (method: "razorpay" | "upi_manual", paymentRef: string) => {
+  const finalizePromotion = async (
+    method: "razorpay" | "upi_manual" | "free_credit",
+    paymentRef: string,
+    overrideAmount?: number,
+    overridePlanId?: string,
+    overrideDays?: number
+  ) => {
     setPaying(true);
     const now = new Date();
-    const expiresAt = new Date(now.getTime() + selectedPlan.days * 86400000).toISOString();
+    const days = overrideDays ?? selectedPlan.days;
+    const expiresAt = new Date(now.getTime() + days * 86400000).toISOString();
     const order: PromotionOrder = {
       id: "promo_" + Date.now().toString(36),
       propertyId: listing.id,
       propertyTitle: listing.title,
       city: listing.location,
-      planId: selectedPlan.id,
-      amount: selectedPlan.amountInr,
-      days: selectedPlan.days,
+      planId: overridePlanId ?? selectedPlan.id,
+      amount: overrideAmount ?? selectedPlan.amountInr,
+      days,
       paymentMethod: method,
       paymentRef,
       status: "active",
@@ -47,12 +66,19 @@ export function PromoteListingModal({
     };
 
     const res = await saveRemotePromotion(order);
+    if (method === "free_credit") {
+      try {
+        localStorage.setItem(freeCreditKey, "true");
+      } catch {
+        // ignore
+      }
+    }
     setPaying(false);
     onPromoted(
       {
         featured: true,
         featuredUntil: res.expiresAt || expiresAt,
-        featuredPlan: selectedPlan.id,
+        featuredPlan: order.planId,
         promotedCity: listing.location,
       },
       order
@@ -119,6 +145,105 @@ export function PromoteListingModal({
                   Listing & Studio 3D are 100% free. Boost plans pin your hotel to the <strong>top of city searches</strong> and give you a <strong>⭐ Gold Pin</strong> on Rydealot Vector Maps to drive direct bookings.
                 </span>
               </div>
+
+              {flags.freeHostAdCredits && !hasClaimedFreeBoost && (
+                <div className="rounded-xl border border-emerald-300 bg-gradient-to-r from-emerald-50 to-teal-50 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="inline-block rounded-full bg-emerald-600 px-2 py-0.5 font-mono text-[8.5px] font-bold uppercase text-white">
+                        Launch Credit · ₹0
+                      </span>
+                      <h4 className="mt-1 text-[13px] font-bold text-emerald-950">
+                        Free 7-Day City Boost for Your Property
+                      </h4>
+                      <p className="text-[10.5px] text-emerald-900/80">
+                        Try top placement in {listing.location} free for 7 days — no card or UPI needed.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={paying}
+                    onClick={() =>
+                      void finalizePromotion("free_credit", `FREE-CREDIT-${Date.now()}`, 0, "free_launch_7d", 7)
+                    }
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-emerald-700 py-2.5 text-[12px] font-bold text-white shadow-xs hover:bg-emerald-800 transition disabled:opacity-50"
+                  >
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {paying ? "Activating Free Boost…" : "Claim Free 7-Day Launch Boost (₹0)"}
+                  </button>
+                </div>
+              )}
+
+              {flags.paidAdBudgetMode && (
+                <div className="rounded-xl border border-line bg-paper/60 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[12px] font-bold text-ink">Prepaid Ad Budget &amp; Daily Cap</span>
+                    <span className="font-mono text-[10px] text-accent font-semibold">
+                      Est. ~{Math.round(customBudgetInr / dailyCapInr)} days run
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[10px] text-ink-soft mb-1">Total Budget (₹)</label>
+                      <select
+                        value={customBudgetInr}
+                        onChange={(e) => setCustomBudgetInr(Number(e.target.value))}
+                        className="h-8 w-full rounded-lg border border-line bg-white px-2 text-[11px] text-ink"
+                      >
+                        <option value={500}>₹500 Starter</option>
+                        <option value={1000}>₹1,000 Growth</option>
+                        <option value={2500}>₹2,500 City Leader</option>
+                        <option value={5000}>₹5,000 Max Reach</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] text-ink-soft mb-1">Daily Spend Cap</label>
+                      <select
+                        value={dailyCapInr}
+                        onChange={(e) => setDailyCapInr(Number(e.target.value))}
+                        className="h-8 w-full rounded-lg border border-line bg-white px-2 text-[11px] text-ink"
+                      >
+                        <option value={100}>₹100 / day</option>
+                        <option value={150}>₹150 / day</option>
+                        <option value={250}>₹250 / day</option>
+                        <option value={500}>₹500 / day</option>
+                      </select>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={paying}
+                    onClick={async () => {
+                      const days = Math.max(3, Math.round(customBudgetInr / dailyCapInr));
+                      const res = await initiateStayNthPayment({
+                        amountInr: customBudgetInr,
+                        kind: "promotion_boost",
+                        referenceId: `${listing.id}_budget_${customBudgetInr}`,
+                        title: `Ad Budget ₹${customBudgetInr} — ${listing.title}`,
+                        description: `StayNth Prepaid Ad Wallet (Cap ₹${dailyCapInr}/day)`,
+                      });
+                      if (res.success && res.method === "razorpay") {
+                        await finalizePromotion(
+                          "razorpay",
+                          res.paymentId || res.orderId || "rzp_budget",
+                          customBudgetInr,
+                          `budget_${dailyCapInr}d`,
+                          days
+                        );
+                      } else if (res.requiresManualUpi) {
+                        if (res.upiId) setUpiHandle(res.upiId);
+                        setStep("upi");
+                      } else {
+                        setError(res.error || "Payment cancelled.");
+                      }
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-ink bg-ink py-2 text-[11.5px] font-semibold text-white hover:bg-ink/90 transition"
+                  >
+                    Load ₹{customBudgetInr.toLocaleString()} Ad Budget (Cap ₹{dailyCapInr}/day)
+                  </button>
+                </div>
+              )}
 
               <div className="space-y-2.5">
                 {PROMOTION_PLANS.map((plan) => {

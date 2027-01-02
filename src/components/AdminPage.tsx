@@ -1573,6 +1573,80 @@ export function AdminPage({
                       </button>
                     </div>
                   </div>
+
+                  {/* Free Launch Ad Credits Switch */}
+                  <div className="rounded-xl border border-line bg-white p-5 shadow-xs transition hover:border-ink/20">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-[14px] font-semibold text-ink">
+                            Free Launch Ad Credits for Hosts (7-Day City Boost)
+                          </h3>
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 font-mono text-[9px] font-bold uppercase",
+                              flags.freeHostAdCredits
+                                ? "bg-green-100 text-green-800"
+                                : "bg-neutral-100 text-neutral-600"
+                            )}
+                          >
+                            {flags.freeHostAdCredits ? "FREE CREDITS ON" : "OFF"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">
+                          Gives new hosts a <strong>₹0 Free 7-Day City Boost</strong> inside Promote in Search &amp; Maps so they experience extra bookings first before paying.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => toggleFlag("freeHostAdCredits")}
+                        className="shrink-0 p-1 text-ink"
+                        aria-label="Toggle Free Launch Ad Credits"
+                      >
+                        {flags.freeHostAdCredits ? (
+                          <ToggleRight className="h-9 w-9 text-accent" />
+                        ) : (
+                          <ToggleLeft className="h-9 w-9 text-ink-faint" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Paid Host Ad Budget & Daily Cap Mode Switch */}
+                  <div className="rounded-xl border border-line bg-white p-5 shadow-xs transition hover:border-ink/20">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-[14px] font-semibold text-ink">
+                            Paid Host Ad Budget &amp; Daily Cap Wallet
+                          </h3>
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 font-mono text-[9px] font-bold uppercase",
+                              flags.paidAdBudgetMode
+                                ? "bg-green-100 text-green-800"
+                                : "bg-neutral-100 text-neutral-600"
+                            )}
+                          >
+                            {flags.paidAdBudgetMode ? "BUDGET ADS LIVE" : "OFF (FIXED BOOSTS)"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">
+                          Toggle <strong>ON</strong> when ready to let hotel owners set custom prepaid ad budgets (₹500–₹3,000) and daily spend caps.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => toggleFlag("paidAdBudgetMode")}
+                        className="shrink-0 p-1 text-ink"
+                        aria-label="Toggle Paid Ad Budget Mode"
+                      >
+                        {flags.paidAdBudgetMode ? (
+                          <ToggleRight className="h-9 w-9 text-accent" />
+                        ) : (
+                          <ToggleLeft className="h-9 w-9 text-ink-faint" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}

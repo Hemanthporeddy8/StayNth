@@ -107,16 +107,22 @@ export function RoadTripPlannerModal({
         stop,
         available: fallback,
         chosen,
+        isDirectMatch: direct.length > 0,
       };
     });
   }, [stops, listings]);
 
-  const totalRoomTariff = stopMatches.reduce((sum, m) => {
+  const rawRoomTariff = stopMatches.reduce((sum, m) => {
     const price = m.chosen?.price || 1800;
     return sum + price * m.stop.nights;
   }, 0);
 
-  const platformFeePerStop = 49;
+  // Bulk Multi-Stop Trip Discount: 5% off stays for 2 stops, 10% off stays for 3+ stops + lower per-stop lock fee
+  const bulkDiscountPct = stops.length >= 3 ? 10 : stops.length === 2 ? 5 : 0;
+  const bulkSavingsInr = Math.round((rawRoomTariff * bulkDiscountPct) / 100);
+  const totalRoomTariff = rawRoomTariff - bulkSavingsInr;
+
+  const platformFeePerStop = stops.length >= 3 ? 35 : stops.length === 2 ? 39 : 49;
   const totalPlatformFee = stops.length * platformFeePerStop;
 
   const handleIdUpload = (files: FileList | null) => {
@@ -498,13 +504,22 @@ export function RoadTripPlannerModal({
                   <div>
                     <div className="flex items-center gap-2 text-[12px] text-ink-soft">
                       <span>Total Room Tariffs ({totalNights} nights):</span>
+                      {bulkSavingsInr > 0 && (
+                        <span className="line-through text-ink-faint text-[11px]">
+                          ₹{rawRoomTariff.toLocaleString()}
+                        </span>
+                      )}
                       <strong className="text-ink">₹{totalRoomTariff.toLocaleString()}</strong>
-                      <span className="text-[10px] text-ink-faint">(Pay at each hotel)</span>
+                      {bulkDiscountPct > 0 && (
+                        <span className="rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[9px] font-bold text-emerald-800">
+                          {bulkDiscountPct}% Bulk Trip Discount (Save ₹{bulkSavingsInr.toLocaleString()})
+                        </span>
+                      )}
                     </div>
                     <div className="mt-1 flex items-center gap-2 text-[13px] font-semibold text-accent">
-                      <Sparkles className="h-3.5 w-3.5" /> StayNth Booking & Route Lock Fee:
+                      <Sparkles className="h-3.5 w-3.5" /> StayNth Booking &amp; Route Lock Fee:
                       <span className="text-[15px] font-bold">₹{totalPlatformFee}</span>
-                      <span className="text-[10px] font-normal text-ink-soft">(₹49 × {stops.length} stops)</span>
+                      <span className="text-[10px] font-normal text-ink-soft">(₹{platformFeePerStop} × {stops.length} stops)</span>
                     </div>
                   </div>
 
