@@ -47,6 +47,7 @@ import { loadFeatureFlags, fetchRemoteFeatureFlags, type FeatureFlags } from "@/
 import { AuthModal } from "@/components/AuthModal";
 import { fetchCurrentUser, logoutUser, type User } from "@/lib/auth";
 import { StayNthIcon } from "@/components/StayNthLogo";
+import staynthMascot from "@/assets/staynth-mascot.jpg";
 import {
   formatPrice,
   isListingPromoted,
@@ -438,16 +439,32 @@ export function PropertiesApp({
         ) : (
           <div className="mx-auto max-w-[1440px] px-3 py-5 sm:px-5 sm:py-7">
             <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
-              <div>
-                <p className="micro text-accent">{tab === "mine" ? "Owner dashboard" : "Properties with real spatial previews"}</p>
-                <h1 className="mt-1 max-w-2xl font-serif text-[34px] leading-[1.03] tracking-[-0.02em] text-ink sm:text-[44px]">
-                  {tab === "mine" ? "Manage your spaces." : "See the space before you book it."}
-                </h1>
-                <p className="mt-2 max-w-xl text-[12px] leading-relaxed text-ink-soft">
-                  {tab === "mine"
-                    ? "Publish, unpublish and inspect your listings. Every listing carries its own interactive 3D floor plan."
-                    : "Browse homes, apartments and hostels. Open the actual 3D plan, walk through the rooms, then request a booking or viewing."}
-                </p>
+              <div className="flex items-center gap-4">
+                <div className="hidden sm:flex h-24 w-24 shrink-0 overflow-hidden rounded-2xl border border-line bg-[#FAF8F5] shadow-sm">
+                  <img
+                    src={staynthMascot}
+                    alt="StayNth travel mascot"
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <img
+                      src={staynthMascot}
+                      alt="StayNth travel mascot"
+                      className="h-11 w-11 rounded-xl border border-line bg-[#FAF8F5] object-cover shadow-2xs sm:hidden"
+                    />
+                    <p className="micro text-accent">{tab === "mine" ? "Owner dashboard" : "Properties with real spatial previews"}</p>
+                  </div>
+                  <h1 className="mt-1 max-w-2xl font-serif text-[34px] leading-[1.03] tracking-[-0.02em] text-ink sm:text-[44px]">
+                    {tab === "mine" ? "Manage your spaces." : "See the space before you book it."}
+                  </h1>
+                  <p className="mt-2 max-w-xl text-[12px] leading-relaxed text-ink-soft">
+                    {tab === "mine"
+                      ? "Publish, unpublish and inspect your listings. Every listing carries its own interactive 3D floor plan."
+                      : "Browse homes, apartments and hostels. Open the actual 3D plan, walk through the rooms, then request a booking or viewing."}
+                  </p>
+                </div>
               </div>
               <div className="flex shrink-0 gap-2">
                 <div className="rounded-xl border border-line bg-white px-3 py-2 text-center">
