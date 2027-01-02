@@ -5,6 +5,10 @@ export interface Env {
   ASSETS: Fetcher;
   RAZORPAY_KEY_ID?: string;
   RAZORPAY_KEY_SECRET?: string;
+  LEGAL_ENTITY_NAME?: string;
+  SUPPORT_EMAIL?: string;
+  SUPPORT_PHONE?: string;
+  REGISTERED_ADDRESS?: string;
 }
 
 const CORS_HEADERS = {
@@ -1399,53 +1403,136 @@ export default {
       }
     }
 
-    // Google Play Console Privacy Policy page (server-rendered HTML for instant crawler access)
-    if (url.pathname === "/privacy" && request.method === "GET") {
-      const html = `<!doctype html>
+    // Google Play & Payment Gateway Compliance Legal Pages (/privacy, /terms, /refund-policy, /contact)
+    if (
+      request.method === "GET" &&
+      (url.pathname === "/privacy" ||
+        url.pathname === "/terms" ||
+        url.pathname === "/refund-policy" ||
+        url.pathname === "/contact")
+    ) {
+      const entity = env.LEGAL_ENTITY_NAME || "StayNth Official (Udyam Registered Enterprise)";
+      const supportEmail = env.SUPPORT_EMAIL || "staynthofficial@gmail.com";
+      const supportPhone = env.SUPPORT_PHONE || "+91-9999999999";
+      const address = env.REGISTERED_ADDRESS || "Bengaluru, Karnataka, India";
+
+      const wrapLegal = (title: string, subtitle: string, bodyHtml: string) =>
+        new Response(
+          `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>StayNth — Privacy Policy</title>
+  <title>StayNth — ${title}</title>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 40px auto; padding: 0 20px; line-height: 1.65; color: #1c1917; background: #faf8f5; }
-    h1 { font-size: 28px; margin-bottom: 4px; }
-    h2 { font-size: 18px; margin-top: 28px; }
-    .meta { color: #78716c; font-size: 14px; margin-bottom: 24px; }
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 780px; margin: 36px auto; padding: 0 20px 48px; line-height: 1.65; color: #1c1917; background: #faf8f5; }
+    nav { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; margin-bottom: 24px; padding-bottom: 12px; border-bottom: 1px solid #e7e5e4; }
+    nav a { color: #57534e; text-decoration: none; font-weight: 500; }
+    nav a:hover { color: #b45309; text-decoration: underline; }
+    h1 { font-size: 28px; margin: 0 0 6px; }
+    h2 { font-size: 18px; margin-top: 26px; }
+    .meta { color: #78716c; font-size: 13.5px; margin-bottom: 22px; }
     a { color: #b45309; }
+    .card { background: #fff; border: 1px solid #e7e5e4; border-radius: 12px; padding: 16px 20px; margin-top: 16px; }
   </style>
 </head>
 <body>
-  <h1>StayNth Privacy Policy</h1>
-  <p class="meta">Last updated: December 9, 2026 &bull; App: StayNth (<code>in.staynth.app</code>)</p>
-  <p>StayNth (&ldquo;we&rdquo;, &ldquo;our&rdquo;, &ldquo;us&rdquo;) provides a 2D/3D floor-plan studio and verified homestay marketplace at <a href="https://staynth.staynthofficial.workers.dev/">staynth.staynthofficial.workers.dev</a> and through the StayNth Android app.</p>
-
-  <h2>1. Information We Collect</h2>
-  <ul>
-    <li><strong>Account Information:</strong> Name, email address, and encrypted password hash when you register or sign in.</li>
-    <li><strong>Bookings &amp; Listings:</strong> Property details, floor plans, booking dates, and payment reference IDs (e.g., Razorpay or UPI UTR) needed to fulfill reservations.</li>
-    <li><strong>Camera &amp; Photos (Optional):</strong> Only when you choose to upload a floor-plan sketch, property photo, or guest verification document.</li>
-    <li><strong>Notification Preferences:</strong> Preferred search city stored locally on your device to show relevant travel offers.</li>
-  </ul>
-
-  <h2>2. How We Use Information</h2>
-  <p>We use your data strictly to operate bookings, host listings, customer support, and optional offer notifications. We do <strong>not</strong> sell your personal data to third parties or run third-party ad trackers.</p>
-
-  <h2>3. Permissions Used in the Android App</h2>
-  <ul>
-    <li><strong>Internet &amp; Network State:</strong> To load StayNth stays, 3D tours, and bookings.</li>
-    <li><strong>Camera / Media Storage:</strong> Used only when you tap to upload a floor-plan sketch, property image, or verification photo.</li>
-    <li><strong>Notifications (<code>POST_NOTIFICATIONS</code>):</strong> Used to deliver optional travel deals and weekend stay alerts. You can disable notifications anytime in Android Settings.</li>
-  </ul>
-
-  <h2>4. Data Retention &amp; Deletion</h2>
-  <p>You may request deletion of your account and associated personal data at any time by contacting <a href="mailto:staynthofficial@gmail.com">staynthofficial@gmail.com</a>.</p>
+  <nav>
+    <a href="/">← Back to StayNth</a>
+    <a href="/privacy">Privacy Policy</a>
+    <a href="/terms">Terms &amp; Conditions</a>
+    <a href="/refund-policy">Refund &amp; Cancellation</a>
+    <a href="/contact">Contact Us</a>
+  </nav>
+  <h1>${title}</h1>
+  <p class="meta">${subtitle} &bull; Operated by <strong>${entity}</strong></p>
+  ${bodyHtml}
 </body>
-</html>`;
-      return new Response(html, {
-        status: 200,
-        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=3600" },
-      });
+</html>`,
+          {
+            status: 200,
+            headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "public, max-age=3600" },
+          }
+        );
+
+      if (url.pathname === "/privacy") {
+        return wrapLegal(
+          "Privacy Policy",
+          "Last updated: January 2, 2027 &bull; App: StayNth (in.staynth.app)",
+          `<p>StayNth (&ldquo;we&rdquo;, &ldquo;our&rdquo;, &ldquo;us&rdquo;), operated by <strong>${entity}</strong>, provides a 2D/3D floor-plan studio and verified homestay marketplace through our web platform and the StayNth Android app.</p>
+          <h2>1. Information We Collect</h2>
+          <ul>
+            <li><strong>Account Information:</strong> Name, email address, and encrypted password hash when you register or sign in.</li>
+            <li><strong>Bookings &amp; Listings:</strong> Property details, floor plans, booking dates, and payment reference IDs (e.g., gateway payment IDs or UPI references) needed to fulfill reservations.</li>
+            <li><strong>Camera &amp; Photos (Optional):</strong> Only when you choose to upload a floor-plan sketch, property photo, or guest verification document.</li>
+            <li><strong>Notification Preferences:</strong> Preferred search city stored locally on your device to show relevant travel offers.</li>
+          </ul>
+          <h2>2. How We Use Information</h2>
+          <p>We use your data strictly to operate bookings, host listings, customer support, and optional offer notifications. We do <strong>not</strong> sell your personal data to third parties or run third-party ad trackers.</p>
+          <h2>3. Permissions Used in the Android App</h2>
+          <ul>
+            <li><strong>Internet &amp; Network State:</strong> To load StayNth stays, 3D tours, and bookings.</li>
+            <li><strong>Camera / Media Storage:</strong> Used only when you tap to upload a floor-plan sketch, property image, or verification photo.</li>
+            <li><strong>Notifications (<code>POST_NOTIFICATIONS</code>):</strong> Used to deliver optional travel deals and off-peak stay alerts. Disable anytime in Android Settings.</li>
+          </ul>
+          <h2>4. Data Retention &amp; Deletion</h2>
+          <p>Request deletion of your account and personal data anytime at <a href="mailto:${supportEmail}">${supportEmail}</a>.</p>`
+        );
+      }
+
+      if (url.pathname === "/terms") {
+        return wrapLegal(
+          "Terms & Conditions",
+          "Effective: January 2, 2027",
+          `<p>By accessing StayNth or using the StayNth Android app (<code>in.staynth.app</code>), operated by <strong>${entity}</strong>, you agree to the following terms:</p>
+          <h2>1. Role of StayNth</h2>
+          <p>StayNth is an online discovery, 2D/3D spatial preview, and booking-facilitation platform connecting travelers with independent property hosts, homestays, hostels, and sellers.</p>
+          <h2>2. Booking Lock Fees &amp; Check-In Hold Rules</h2>
+          <ul>
+            <li>Guests may reserve a stay by paying StayNth&rsquo;s platform booking-lock fee (typically ₹19–₹149) online, with the stay balance settled directly with the host at check-in unless otherwise stated.</li>
+            <li>Standard token reservations are held until <strong>6:00 PM</strong> on the check-in date (or the guest&rsquo;s notified arrival time). Unannounced late arrivals or no-shows may result in room release.</li>
+            <li>Hosts are responsible for the accuracy of their property photos, pricing, availability, and check-in rules.</li>
+          </ul>
+          <h2>3. Host Promotions &amp; Off-Peak Deals</h2>
+          <p>Hosts may publish optional featured boosts and off-peak room discounts. Paid boost packages apply only to the selected property and duration.</p>
+          <h2>4. Verification Disclaimer</h2>
+          <p>Where a listing displays a StayNth verification status, it indicates physical site/measurement/document sight-inspection as of the inspection date. Property buyers or tenants should conduct independent legal title due diligence prior to sale or lease execution.</p>`
+        );
+      }
+
+      if (url.pathname === "/refund-policy") {
+        return wrapLegal(
+          "Cancellation & Refund Policy",
+          "Effective: January 2, 2027",
+          `<p>This policy applies to platform fees, promotions, and bookings made on StayNth, operated by <strong>${entity}</strong>:</p>
+          <h2>1. Platform Booking-Lock Fees</h2>
+          <ul>
+            <li>StayNth&rsquo;s small booking-lock / convenience fee (₹19–₹149 per stay) covers reservation processing and route coordination and is <strong>non-refundable</strong> once a booking request is submitted, except if a host declines the booking or fails to honor a confirmed reservation.</li>
+            <li>If a confirmed host is unable to honor check-in, StayNth will refund 100% of the online platform fee paid to StayNth.</li>
+          </ul>
+          <h2>2. Property Room Cancellation</h2>
+          <p>For &ldquo;Pay at Hotel&rdquo; bookings cancelled at least <strong>24 hours before check-in</strong>, no room cancellation penalty is collected by StayNth.</p>
+          <h2>3. Host Boosts &amp; 3D Drafting Orders</h2>
+          <p>Featured listing boosts and 3D drafting services are non-refundable once activation or architectural drafting has started. Duplicate/failed payment charges are automatically refunded.</p>
+          <h2>4. Refund Processing Timeline</h2>
+          <p>Approved refunds are initiated within <strong>48 hours</strong> and credited back to the original UPI/card/bank account within <strong>5–7 business days</strong>. Contact <a href="mailto:${supportEmail}">${supportEmail}</a> with your Booking/Transaction ID for assistance.</p>`
+        );
+      }
+
+      return wrapLegal(
+        "Contact Us & Merchant Details",
+        "Customer Support &amp; Compliance Desk",
+        `<div class="card">
+          <p><strong>Platform Name:</strong> StayNth (<code>in.staynth.app</code>)</p>
+          <p><strong>Operated By (Legal Entity):</strong> ${entity}</p>
+          <p><strong>Support Email:</strong> <a href="mailto:${supportEmail}">${supportEmail}</a></p>
+          <p><strong>Support Phone / WhatsApp:</strong> ${supportPhone}</p>
+          <p><strong>Registered Location:</strong> ${address}</p>
+          <p><strong>Support Hours:</strong> Monday – Sunday, 9:00 AM – 8:00 PM IST</p>
+        </div>
+        <h2>Host Onboarding, Booking Issues &amp; Grievance Officer</h2>
+        <p>For booking modifications, refund queries, data deletion requests, or host verification support, email <a href="mailto:${supportEmail}">${supportEmail}</a>. Responses are typically sent within 24 hours.</p>`
+      );
     }
 
     // Fallback to static assets with SPA routing support for /admin and client routes

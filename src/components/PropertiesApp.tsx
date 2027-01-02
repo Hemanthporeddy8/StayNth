@@ -641,6 +641,16 @@ export function PropertiesApp({
             )}
           </div>
         )}
+
+        <footer className="mx-auto mt-4 flex max-w-[1440px] flex-wrap items-center justify-between gap-3 border-t border-line-soft px-3 py-4 text-[10.5px] text-ink-faint sm:px-5">
+          <span>© {new Date().getFullYear()} StayNth Official · Verified 3D Stays &amp; Spaces</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <a href="/privacy" className="hover:text-ink hover:underline">Privacy Policy</a>
+            <a href="/terms" className="hover:text-ink hover:underline">Terms &amp; Conditions</a>
+            <a href="/refund-policy" className="hover:text-ink hover:underline">Refund Policy</a>
+            <a href="/contact" className="hover:text-ink hover:underline">Contact Us</a>
+          </div>
+        </footer>
       </main>
 
       {listOpen && (
