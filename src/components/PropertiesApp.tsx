@@ -586,6 +586,7 @@ export function PropertiesApp({
                     listing={listing}
                     favorite={favorites.includes(listing.id)}
                     managing={tab === "mine"}
+                    offPeakDealsEnabled={featureFlags.offPeakFlashDeals}
                     comparing={compareIds.includes(listing.id)}
                     onCompare={() => setCompareIds((current) => current.includes(listing.id) ? current.filter((id) => id !== listing.id) : current.length < 3 ? [...current, listing.id] : current)}
                     onVerify={() => {
@@ -593,6 +594,24 @@ export function PropertiesApp({
                       setNotice("Verification request saved as pending");
                     }}
                     onPromote={() => setPromotingListing(listing)}
+                    onToggleOffPeak={(pct, label) => {
+                      setListings((current) =>
+                        current.map((item) =>
+                          item.id === listing.id
+                            ? { ...item, offPeakDiscountPct: pct, offPeakLabel: label }
+                            : item
+                        )
+                      );
+                      void patchRemoteListing(listing.id, {
+                        offPeakDiscountPct: pct,
+                        offPeakLabel: label,
+                      });
+                      setNotice(
+                        pct > 0
+                          ? `${pct}% Off-Peak Deal LIVE! Destination alert queued for ${listing.location}.`
+                          : "Off-Peak Flash Deal turned OFF."
+                      );
+                    }}
                     onFavorite={() => toggleFavorite(listing.id)}
                     onOpen={(view) => setSelected({ id: listing.id, view })}
                     onToggle={() => {
@@ -759,10 +778,12 @@ function PropertyCard({
   listing,
   favorite,
   managing,
+  offPeakDealsEnabled = true,
   comparing,
   onCompare,
   onVerify,
   onPromote,
+  onToggleOffPeak,
   onFavorite,
   onOpen,
   onToggle,
@@ -771,16 +792,21 @@ function PropertyCard({
   listing: PropertyListing;
   favorite: boolean;
   managing: boolean;
+  offPeakDealsEnabled?: boolean;
   comparing: boolean;
   onCompare: () => void;
   onVerify: () => void;
   onPromote: () => void;
+  onToggleOffPeak: (pct: number, label: string | null) => void;
   onFavorite: () => void;
   onOpen: (view: "photos" | "3d") => void;
   onToggle: () => void;
   onDelete: () => void;
 }) {
   const promoted = isListingPromoted(listing);
+  const offPeakPct = offPeakDealsEnabled ? Number(listing.offPeakDiscountPct || 0) : 0;
+  const discountedPrice =
+    offPeakPct > 0 ? Math.max(1, Math.round(listing.price * (1 - offPeakPct / 100))) : listing.price;
 
   return (
     <article
@@ -814,6 +840,16 @@ function PropertyCard({
             <Crown className="h-2.5 w-2.5" /> Promoted
           </span>
         )}
+        {offPeakPct > 0 && listing.published && (
+          <span
+            className={cn(
+              "absolute left-2.5 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 font-mono text-[8.5px] font-bold uppercase tracking-wide text-white shadow-sm",
+              promoted ? "top-8" : "top-2.5"
+            )}
+          >
+            <Zap className="h-2.5 w-2.5" /> {offPeakPct}% Off-Peak
+          </span>
+        )}
         {!listing.published && <span className="absolute left-2.5 top-2.5 rounded-full bg-white/90 px-2 py-1 font-mono text-[8px] uppercase text-ink-soft">Unpublished</span>}
       </div>
       <div className="p-3.5">
@@ -839,7 +875,19 @@ function PropertyCard({
           <span className="flex items-center gap-1"><Maximize className="h-3 w-3" /> {listing.area.toLocaleString()} ft²</span>
         </div>
         <div className="mt-3 flex items-end justify-between gap-2">
-          <p className="text-[13px] font-semibold text-ink">{formatPrice(listing)}</p>
+          <p className="text-[13px] font-semibold text-ink">
+            {offPeakPct > 0 ? (
+              <span className="inline-flex items-baseline gap-1.5">
+                <span className="text-emerald-700">₹{discountedPrice.toLocaleString()}</span>
+                <span className="text-[10.5px] font-normal line-through text-ink-faint">
+                  ₹{listing.price.toLocaleString()}
+                </span>
+                <span className="text-[10px] font-normal text-ink-faint">/{listing.priceUnit}</span>
+              </span>
+            ) : (
+              formatPrice(listing)
+            )}
+          </p>
           <span className="flex items-center gap-2">
             <button onClick={onCompare} className={cn("flex items-center gap-1 text-[10px] font-medium", comparing ? "text-accent" : "text-ink-faint hover:text-ink")}><GitCompare className="h-3 w-3" /> {comparing ? "Selected" : "Compare"}</button>
             <button onClick={() => onOpen("photos")} className="flex items-center gap-1 text-[10px] font-medium text-ink-faint hover:text-ink"><Eye className="h-3 w-3" /> Details</button>
@@ -860,6 +908,42 @@ function PropertyCard({
               <Crown className="h-3 w-3" />
               {promoted ? "Active Search Boost (Extend)" : "Promote in Search & Map (₹499+)"}
             </button>
+            {offPeakDealsEnabled && (
+              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-2 space-y-1.5">
+                <div className="flex items-center justify-between text-[9.5px] font-semibold text-emerald-900">
+                  <span className="flex items-center gap-1">
+                    <Zap className="h-3 w-3 text-emerald-700" />
+                    Off-Peak Deal {offPeakPct > 0 ? `(${offPeakPct}% OFF)` : "(Fill Empty Rooms)"}
+                  </span>
+                  {offPeakPct > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onToggleOffPeak(0, null)}
+                      className="text-[9px] font-bold text-rose-600 hover:underline"
+                    >
+                      Turn OFF
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {[10, 15, 20, 25].map((pct) => (
+                    <button
+                      key={pct}
+                      type="button"
+                      onClick={() => onToggleOffPeak(pct, `${pct}% Off-Peak Weekday Drop`)}
+                      className={cn(
+                        "rounded-md py-1 text-[9.5px] font-bold transition border",
+                        offPeakPct === pct
+                          ? "bg-emerald-700 text-white border-emerald-700"
+                          : "bg-white text-emerald-900 border-emerald-200 hover:bg-emerald-100"
+                      )}
+                    >
+                      {pct}%
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex gap-1.5">
               <button onClick={onToggle} className="flex-1 rounded-lg border border-line py-1.5 text-[10px] font-medium text-ink-soft hover:bg-paper">{listing.published ? "Unpublish" : "Publish"}</button>
               <button onClick={() => onOpen("3d")} className="flex-1 rounded-lg border border-line py-1.5 text-[10px] font-medium text-ink-soft hover:bg-paper">Inspect 3D</button>

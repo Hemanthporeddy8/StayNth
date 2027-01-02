@@ -1647,6 +1647,43 @@ export function AdminPage({
                       </button>
                     </div>
                   </div>
+
+                  {/* Off-Peak Flash Deals & Auto Destination Alerts Switch */}
+                  <div className="rounded-xl border border-line bg-white p-5 shadow-xs transition hover:border-ink/20">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <h3 className="text-[14px] font-semibold text-ink">
+                            Off-Peak Empty-Room Flash Deals &amp; Destination Alerts
+                          </h3>
+                          <span
+                            className={cn(
+                              "rounded-full px-2 py-0.5 font-mono text-[9px] font-bold uppercase",
+                              flags.offPeakFlashDeals
+                                ? "bg-green-100 text-green-800"
+                                : "bg-neutral-100 text-neutral-600"
+                            )}
+                          >
+                            {flags.offPeakFlashDeals ? "LIVE" : "OFF"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11.5px] leading-relaxed text-ink-soft">
+                          Lets hosts toggle 10%–25% Off-Peak Flash Deals on empty days and automatically queues a city notification alert for waiting travelers.
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => toggleFlag("offPeakFlashDeals")}
+                        className="shrink-0 p-1 text-ink"
+                        aria-label="Toggle Off-Peak Flash Deals"
+                      >
+                        {flags.offPeakFlashDeals ? (
+                          <ToggleRight className="h-9 w-9 text-accent" />
+                        ) : (
+                          <ToggleLeft className="h-9 w-9 text-ink-faint" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -2526,6 +2563,8 @@ export function AdminPage({
                                             ? "Friday Cron"
                                             : offer.kind === "auto_promo"
                                             ? "Auto Promo"
+                                            : offer.kind === "off_peak_deal"
+                                            ? "Off-Peak Deal"
                                             : "Manual"}
                                         </span>
                                         <span className="inline-flex items-center gap-0.5 rounded bg-amber-50 border border-amber-200 px-1.5 py-0.5 font-mono text-[9px] text-amber-800">

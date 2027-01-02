@@ -107,10 +107,12 @@ export interface PropertyListing {
   reports?: PropertyReport[];
   floorPlans?: { name: string; plan: Plan }[];
   published: boolean;
-  featured: boolean;
+  featured?: boolean;
   featuredUntil?: string | null;
   featuredPlan?: string | null;
   promotedCity?: string | null;
+  offPeakDiscountPct?: number;
+  offPeakLabel?: string | null;
   rating: number;
   reviews: number;
   createdAt: string;
@@ -184,10 +186,10 @@ export interface PromotionOrder {
   propertyId: string;
   propertyTitle: string;
   city: string;
-  planId: PromotionPlan["id"];
+  planId: PromotionPlan["id"] | string;
   amount: number;
   days: number;
-  paymentMethod: "razorpay" | "upi_manual";
+  paymentMethod: "razorpay" | "upi_manual" | "free_credit";
   paymentRef: string;
   status: "active" | "expired";
   startsAt: string;
@@ -770,6 +772,8 @@ export async function patchRemoteListing(
     featuredUntil?: string | null;
     featuredPlan?: string | null;
     promotedCity?: string | null;
+    offPeakDiscountPct?: number;
+    offPeakLabel?: string | null;
   }
 ): Promise<boolean> {
   try {

@@ -215,6 +215,8 @@ async function ensureTables(db: D1Database) {
       "ALTER TABLE properties ADD COLUMN featured_until TEXT",
       "ALTER TABLE properties ADD COLUMN featured_plan TEXT",
       "ALTER TABLE properties ADD COLUMN promoted_city TEXT",
+      "ALTER TABLE properties ADD COLUMN off_peak_discount_pct INTEGER DEFAULT 0",
+      "ALTER TABLE properties ADD COLUMN off_peak_label TEXT",
     ];
     for (const sql of propertyColumns) {
       try {
@@ -331,6 +333,8 @@ function parsePropertyRow(row: any) {
     featuredUntil: isFeatured ? featuredUntil : null,
     featuredPlan: isFeatured ? (row.featured_plan || null) : null,
     promotedCity: isFeatured ? (row.promoted_city || null) : null,
+    offPeakDiscountPct: Number(row.off_peak_discount_pct || 0),
+    offPeakLabel: row.off_peak_label || null,
     rating: row.rating ?? 5.0,
     reviews: row.reviews_count ?? 0,
     createdAt: row.created_at || new Date().toISOString(),
@@ -698,6 +702,43 @@ export default {
                 id
               )
               .run();
+          }
+          if (body.offPeakDiscountPct !== undefined) {
+            const pct = Math.min(60, Math.max(0, Math.round(Number(body.offPeakDiscountPct) || 0)));
+            const label = String(body.offPeakLabel || (pct > 0 ? "Off-Peak Flash Deal" : "")).trim().slice(0, 60);
+            await env.DB.prepare(
+              "UPDATE properties SET off_peak_discount_pct = ?, off_peak_label = ? WHERE id = ?"
+            )
+              .bind(pct, label, id)
+              .run();
+
+            // Automatically notify travelers waiting on this destination when a host activates an Off-Peak Deal
+            if (pct > 0) {
+              try {
+                const propRow: any = await env.DB.prepare(
+                  "SELECT title, location FROM properties WHERE id = ? LIMIT 1"
+                )
+                  .bind(id)
+                  .first();
+                const propCity = String(propRow?.location || "").trim();
+                const propTitle = String(propRow?.title || "Verified Stay").trim();
+                const offerId = `offer_deal_${crypto.randomUUID().slice(0, 12)}`;
+                const createdAt = new Date().toISOString();
+                const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+                const offerTitle = propCity
+                  ? `${pct}% Off in ${propCity} — Destination Waiting`
+                  : `${pct}% Off Empty-Room Flash Deal`;
+                const offerBody = `${propTitle}: ${label || "Off-Peak Flash Deal"}. Walk inside in 3D & lock now with ₹49!`;
+                await env.DB.prepare(
+                  `INSERT INTO offers (id, title, body, target_city, target_url, kind, created_at, expires_at)
+                   VALUES (?, ?, ?, ?, ?, 'off_peak_deal', ?, ?)`
+                )
+                  .bind(offerId, offerTitle, offerBody, propCity, `/#property=${encodeURIComponent(id)}`, createdAt, expiresAt)
+                  .run();
+              } catch {
+                // ignore offer insert failures so property update always succeeds
+              }
+            }
           }
           return json({ success: true, id });
         }

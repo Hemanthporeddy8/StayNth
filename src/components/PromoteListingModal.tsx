@@ -42,7 +42,7 @@ export function PromoteListingModal({
     method: "razorpay" | "upi_manual" | "free_credit",
     paymentRef: string,
     overrideAmount?: number,
-    overridePlanId?: string,
+    overridePlanId?: PromotionOrder["planId"],
     overrideDays?: number
   ) => {
     setPaying(true);

@@ -7,6 +7,7 @@ export interface FeatureFlags {
   verifiedBadgeProgram: boolean;
   freeHostAdCredits: boolean;
   paidAdBudgetMode: boolean;
+  offPeakFlashDeals: boolean;
 }
 
 const FEATURE_FLAGS_KEY = "staynth.feature-flags.v1";
@@ -20,6 +21,7 @@ const DEFAULT_FLAGS: FeatureFlags = {
   verifiedBadgeProgram: true, // Toggle ON/OFF for "Verified by StayNth" property verification
   freeHostAdCredits: true, // Launch promo: hosts get a free 7-day City Boost credit
   paidAdBudgetMode: false, // Toggle ON to enable host prepaid Ad Budget & daily spend caps
+  offPeakFlashDeals: true, // Host-funded off-peak room discounts + auto destination alerts
 };
 
 export function loadFeatureFlags(): FeatureFlags {
